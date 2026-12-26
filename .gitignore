@@ -1,0 +1,10 @@
+/target/
+/gen/
+/dist/
+__pycache__/
+
+*.pfx
+*.exe
+*.log
+.env
+scripts/signer.psd1

@@ -1,0 +1,57 @@
+name: Windows templates
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+env:
+  # PRs use a test public key. Tags require the deployment's public key.
+  CODEX_HELPER_PUBLIC_KEY: ${{ github.event_name == 'pull_request' && 'I7xUkSwebpLEqGglyGfif/3FVb/71CRPF6Jqv//ull0=' || vars.CODEX_HELPER_PUBLIC_KEY }}
+jobs:
+  build:
+    runs-on: windows-2025
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Rust
+        run: rustup target add ${{ matrix.target }}
+      - if: matrix.arch == 'x64'
+        run: cargo test --locked
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: Copy-Item target/${{ matrix.target }}/release/codex-helper.exe ChatGPTHelper-${{ matrix.arch }}.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: template-${{ matrix.arch }}
+          path: ChatGPTHelper-${{ matrix.arch }}.exe
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify PE resources and publish hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/manifest.py | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Test signing policy on both templates
+        shell: pwsh
+        run: ./scripts/test-resource.ps1
+      - if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        name: Publish unsigned templates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/manifest.json dist/ChatGPTHelper-x64.exe dist/ChatGPTHelper-arm64.exe --verify-tag --generate-notes

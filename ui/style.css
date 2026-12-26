@@ -1,0 +1,46 @@
+:root {
+  color-scheme: light dark;
+  --paper: #fff;
+  --panel: #f3f3f3;
+  --line: #00000012;
+  --text: #1a1a1a;
+  --accent: #1c6b79;
+  --on-accent: white;
+  --button: #ffffffb3;
+  --hover: #ffffff80;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #2b2b2b; --panel: #202020; --line: #ffffff17;
+    --text: #fff; --accent: #82d4df; --on-accent: #121212;
+    --button: #ffffff10; --hover: #ffffff18;
+  }
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+html, body { margin: 0; height: 100%; background: transparent }
+body { color: var(--text); font: 14px/20px "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif }
+main { display: flex; flex-direction: column; height: 100%; background: var(--paper); border: 1px solid #0003; border-radius: 8px; overflow: hidden }
+section { flex: 1; min-height: 0; display: grid; grid-template-columns: 48px minmax(0,1fr); align-content: safe center; gap: 16px; padding: 16px 24px; overflow-y: auto }
+.app-icon { pointer-events: none }
+@media (prefers-color-scheme: dark) { .app-icon { filter: invert(1) } }
+h1 { margin: 0 0 8px; font: 600 20px/28px "Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif; user-select: none }
+p { margin: 0; overflow-wrap: anywhere }
+#detail { margin-top: 8px; font-size: 13px; opacity: .8 }
+#overall { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 0 24px 24px; font-size: 13px }
+#percent { justify-self: end; font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 600 }
+progress { grid-column: 1 / -1; width: 100%; height: 6px; appearance: none; overflow: hidden; border-radius: 3px }
+progress::-webkit-progress-bar { background: var(--line) }
+progress::-webkit-progress-value { background: var(--accent); border-radius: 3px; transition: width .25s ease-out }
+footer { display:flex; gap:8px; padding:16px 24px; background:var(--panel); border-top:1px solid var(--line) }
+button { flex:1; height:32px; border-radius:4px; border:1px solid var(--line); box-shadow:0 1px 0 #0001; font:inherit; color:inherit; background:var(--button); cursor:pointer }
+button:hover { background:var(--hover) }
+#close { background:var(--accent); color:var(--on-accent); border-color:#ffffff15 }
+#close:hover { opacity:.92 }
+button:active, #close:active { opacity:.8; box-shadow:none }
+button:focus-visible { outline:2px solid var(--text); outline-offset:2px }
+@media(prefers-reduced-motion: reduce) { progress::-webkit-progress-value { transition: none } }
+@media(forced-colors: active) {
+  button { border:1px solid ButtonText }
+  progress { appearance: auto }
+}
