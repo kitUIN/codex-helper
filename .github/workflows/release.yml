@@ -2,6 +2,13 @@ name: Windows templates
 on:
   workflow_dispatch:
     inputs:
+      install_priority:
+        description: '桌面端安装顺序（offline 离线优先，online 微软商店优先）'
+        type: choice
+        default: offline
+        options:
+          - offline
+          - online
       publish:
         description: '按 Cargo.toml 版本创建标签并发布 GitHub Release'
         type: boolean
@@ -12,6 +19,7 @@ on:
 permissions:
   contents: read
 env:
+  CODEX_HELPER_INSTALL_PRIORITY: ${{ inputs.install_priority || vars.CODEX_HELPER_INSTALL_PRIORITY || 'offline' }}
   # Only PRs use the test key. Manual and tag builds require the deployment's public key.
   CODEX_HELPER_PUBLIC_KEY: ${{ github.event_name == 'pull_request' && 'I7xUkSwebpLEqGglyGfif/3FVb/71CRPF6Jqv//ull0=' || vars.CODEX_HELPER_PUBLIC_KEY }}
 jobs:
@@ -53,6 +61,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "CODEX_HELPER_INSTALL_PRIORITY=$CODEX_HELPER_INSTALL_PRIORITY" >> "$GITHUB_STEP_SUMMARY"
           python scripts/manifest.py | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Test signing policy on both templates
         shell: pwsh

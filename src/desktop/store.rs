@@ -1,14 +1,16 @@
 use super::process;
-use crate::{Result, progress, run_log};
+use crate::{Result, emit_progress, run_log};
 use std::{env, path::PathBuf, process::Command, time::Duration};
 
 const PRODUCT: &str = "9PLM9XGG6VKS";
 const IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
+const START: u8 = 46;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Outcome {
     Finished,
-    Offline,
+    Missing,
+    Unavailable,
     TimedOut,
     Failed,
 }
@@ -16,9 +18,8 @@ pub(super) enum Outcome {
 fn outcome(code: Option<u32>) -> Outcome {
     match code {
         Some(0) => Outcome::Finished,
-        // Only definite network/source failures after WinGet has exited.
         Some(0x80072EE2 | 0x80072EE7 | 0x80072EFD | 0x80072EFE | 0x801901F7 | 0x8A15000F) => {
-            Outcome::Offline
+            Outcome::Unavailable
         }
         None => Outcome::TimedOut,
         _ => Outcome::Failed,
@@ -71,18 +72,18 @@ impl Status {
         }
         let (stage, message) =
             if line.contains("successfully installed") || line.contains("已成功安装") {
-                (42, "Microsoft Store 已报告安装成功，正在等待安装程序退出…")
+                (57, "Microsoft Store 已报告安装成功，正在等待安装程序退出…")
             } else if line.contains("正在安装") || line.contains("installing package") {
-                (37, "Microsoft Store 正在安装桌面端，请保持联网。")
+                (52, "Microsoft Store 正在安装桌面端，请保持联网。")
             } else if line.contains("downloading") || line.contains("正在下载") {
-                (35, "Microsoft Store 正在下载桌面端…")
+                (50, "Microsoft Store 正在下载桌面端…")
             } else if line.contains("acquisition") || line.contains("正在请求获取") {
-                (34, "正在向 Microsoft Store 请求应用许可…")
+                (49, "正在向 Microsoft Store 请求应用许可…")
             } else if line.contains("starting package install") || line.contains("启动程序包安装")
             {
-                (33, "已向 Microsoft Store 提交安装请求，正在等待商店响应…")
+                (48, "已向 Microsoft Store 提交安装请求，正在等待商店响应…")
             } else if line.contains(&PRODUCT.to_ascii_lowercase()) {
-                (32, "已在 Microsoft Store 找到 ChatGPT，正在准备安装…")
+                (47, "已在 Microsoft Store 找到 ChatGPT，正在准备安装…")
             } else {
                 (0, "")
             };
@@ -92,34 +93,34 @@ impl Status {
             return Some((stage, message.into()));
         }
         let value = percent(&line)?;
-        if self.stage >= 42 || self.reported.is_some_and(|previous| value <= previous) {
+        if self.stage >= 57 || self.reported.is_some_and(|previous| value <= previous) {
             return None;
         }
         self.reported = Some(value);
         Some((
             match self.stage {
-                35 => 35 + value / 100,
-                37 => 37 + value / 20,
-                _ => self.stage.max(30),
+                50 => 50 + value / 100,
+                52 => 52 + value / 20,
+                _ => self.stage.max(START),
             },
             format!("正在通过 Microsoft Store 安装，WinGet 当前任务进度 {value}%。"),
         ))
     }
 }
 
-pub(super) fn install(app: &tauri::AppHandle) -> Result<Outcome> {
-    progress(
-        app,
-        1,
-        30,
-        "正在连接 Microsoft Store 查找 ChatGPT，可能需要几分钟。",
-    );
+pub(super) fn install(app: &tauri::AppHandle, fallback: bool) -> Result<Outcome> {
     let winget = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("无法定位 WinGet。")?)
         .join("Microsoft/WindowsApps/winget.exe");
     if matches!(winget.try_exists(), Ok(false)) {
-        run_log::write(format_args!("未找到 WinGet，改用离线安装"));
-        return Ok(Outcome::Offline);
+        run_log::write(format_args!("未找到 WinGet，无法从 Microsoft Store 安装"));
+        return Ok(Outcome::Missing);
     }
+    let (start, message) = if fallback {
+        (START, "离线下载失败，正在改用 Microsoft Store 安装…")
+    } else {
+        (30, "正在连接 Microsoft Store 查找 ChatGPT…")
+    };
+    emit_progress(app, 1, start, message, true);
     run_log::write(format_args!("WinGet install，源 msstore，商品 {PRODUCT}"));
     let mut command = Command::new(winget);
     command.args([
@@ -135,19 +136,13 @@ pub(super) fn install(app: &tauri::AppHandle) -> Result<Outcome> {
     ]);
     let mut status = Status::default();
     let code = process::run(command, "WinGet", IDLE_LIMIT, |line| {
-        if let Some((step, message)) = status.update(line) {
-            progress(app, 1, step, &message);
+        if let Some((percent, message)) = status.update(line) {
+            emit_progress(app, 1, start + (percent - START), &message, true);
             return true;
         }
         false
     })?;
-    let result = outcome(code);
-    if result == Outcome::Offline {
-        run_log::write(format_args!(
-            "WinGet 已退出，遇到商店网络或源错误，复查后可使用离线包"
-        ));
-    }
-    Ok(result)
+    Ok(outcome(code))
 }
 
 #[cfg(test)]
@@ -155,10 +150,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_definite_source_errors_allow_offline_install() {
+    fn store_errors_do_not_restart_the_offline_installer() {
         assert_eq!(outcome(Some(0)), Outcome::Finished);
-        assert_eq!(outcome(Some(0x80072EE7)), Outcome::Offline);
-        assert_eq!(outcome(Some(0x8A15000F)), Outcome::Offline);
+        assert_eq!(outcome(Some(0x80072EE7)), Outcome::Unavailable);
+        assert_eq!(outcome(Some(0x8A15000F)), Outcome::Unavailable);
         assert_eq!(outcome(Some(0x800704C7)), Outcome::Failed);
         assert_eq!(outcome(Some(1)), Outcome::Failed);
         assert_eq!(outcome(None), Outcome::TimedOut);
@@ -170,22 +165,22 @@ mod tests {
         assert!(status.update("  /  ").is_none());
         assert_eq!(
             status.update("已找到 ChatGPT [9PLM9XGG6VKS]").unwrap().0,
-            32
+            47
         );
-        assert_eq!(status.update("正在启动程序包安装...").unwrap().0, 33);
-        assert_eq!(status.update("Downloading").unwrap().0, 35);
+        assert_eq!(status.update("正在启动程序包安装...").unwrap().0, 48);
+        assert_eq!(status.update("Downloading").unwrap().0, 50);
         assert_eq!(percent("███  512 KB / 2.00 MB"), Some(25));
         assert_eq!(percent("███  12,5 MB / 50 MB"), Some(25));
         assert_eq!(percent("0 MB / 0 MB"), None);
         let (stage, message) = status.update("private text █████  45%").unwrap();
-        assert_eq!(stage, 35);
+        assert_eq!(stage, 50);
         assert!(message.contains("45%"));
         assert!(!message.contains("private"));
         assert!(status.update("45%").is_none());
         assert!(status.update("101%").is_none());
-        assert_eq!(status.update("正在安装").unwrap().0, 37);
-        assert_eq!(status.update("80%").unwrap().0, 41);
-        assert_eq!(status.update("Successfully installed").unwrap().0, 42);
+        assert_eq!(status.update("正在安装").unwrap().0, 52);
+        assert_eq!(status.update("80%").unwrap().0, 56);
+        assert_eq!(status.update("Successfully installed").unwrap().0, 57);
     }
 
     #[test]
@@ -210,6 +205,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(code, Some(0));
-        assert_eq!(status.stage, 32);
+        assert_eq!(status.stage, 47);
     }
 }

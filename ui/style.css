@@ -26,7 +26,7 @@ section { flex: 1; min-height: 0; display: grid; grid-template-columns: 48px min
 @media (prefers-color-scheme: dark) { .app-icon { filter: invert(1) } }
 h1 { margin: 0 0 8px; font: 600 20px/28px "Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif; user-select: none }
 p { margin: 0; overflow-wrap: anywhere }
-#detail { margin-top: 8px; font-size: 13px; opacity: .8 }
+#detail, #store-error { margin-top: 8px; font-size: 13px; opacity: .8 }
 #overall { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 0 24px 24px; font-size: 13px }
 #elapsed { font-variant-numeric: tabular-nums; opacity: .8 }
 #percent { justify-self: end; font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 600 }
@@ -36,6 +36,9 @@ progress::-webkit-progress-value { background: var(--accent); border-radius: 3px
 footer { display:flex; gap:8px; padding:16px 24px; background:var(--panel); border-top:1px solid var(--line) }
 button { flex:1; height:32px; border-radius:4px; border:1px solid var(--line); box-shadow:0 1px 0 #0001; font:inherit; color:inherit; background:var(--button); cursor:pointer }
 button:hover { background:var(--hover) }
+.store-link { padding:0; height:auto; border:0; box-shadow:none; background:transparent; color:var(--accent); text-decoration:underline; text-underline-offset:2px }
+.store-link:hover { background:transparent; text-decoration-thickness:2px }
+.store-link:disabled { cursor:progress; opacity:.7 }
 #close { background:var(--accent); color:var(--on-accent); border-color:#ffffff15 }
 #close:hover { opacity:.92 }
 button:active, #close:active { opacity:.8; box-shadow:none }
@@ -43,5 +46,6 @@ button:focus-visible { outline:2px solid var(--text); outline-offset:2px }
 @media(prefers-reduced-motion: reduce) { progress::-webkit-progress-value { transition: none } }
 @media(forced-colors: active) {
   button { border:1px solid ButtonText }
+  .store-link { color:LinkText }
   progress { appearance: auto }
 }

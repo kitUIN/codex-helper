@@ -26,8 +26,12 @@ struct Progress<'a> {
     step: u8,
     percent: u8,
     detail: &'a str,
+    store: bool,
 }
 fn progress(app: &AppHandle, step: u8, percent: u8, detail: &str) {
+    emit_progress(app, step, percent, detail, false);
+}
+fn emit_progress(app: &AppHandle, step: u8, percent: u8, detail: &str, store: bool) {
     run_log::write(format_args!("[{percent}%] {detail}"));
     let _ = app.emit(
         "progress",
@@ -35,6 +39,7 @@ fn progress(app: &AppHandle, step: u8, percent: u8, detail: &str) {
             step,
             percent,
             detail,
+            store,
         },
     );
 }
@@ -200,6 +205,32 @@ async fn setup(app: AppHandle) -> std::result::Result<(), run_log::Failure> {
         .unwrap_or(Err("配置中断，请重试。"))
         .map_err(run_log::failure)
 }
+
+#[tauri::command]
+fn open_store_downloads() -> Result<()> {
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_ASYNCOK, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+
+    // The WebView can only request this fixed Store page, never an arbitrary URI.
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("open"),
+        lpFile: w!("ms-windows-store://downloadsandupdates"),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        let code = std::io::Error::last_os_error().raw_os_error();
+        run_log::write(format_args!(
+            "打开 Microsoft Store 下载页失败，系统错误码 {code:?}"
+        ));
+        return Err("无法打开 Microsoft Store，请从开始菜单手动打开商店。");
+    }
+    Ok(())
+}
+
 fn main() {
     run_log::write(format_args!(
         "启动配置助手 v{} ({})",
@@ -207,7 +238,7 @@ fn main() {
         env::consts::ARCH
     ));
     if tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![setup])
+        .invoke_handler(tauri::generate_handler![setup, open_store_downloads])
         .run(tauri::generate_context!())
         .is_err()
     {

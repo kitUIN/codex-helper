@@ -10,8 +10,37 @@ let listening = false
 let timer
 let lastUpdate
 
+function setStoreHint(node, text) {
+  const label = 'Microsoft Store'
+  const index = text.indexOf(label)
+  if (index < 0) {
+    node.textContent = text
+    return
+  }
+  const link = document.createElement('button')
+  link.type = 'button'
+  link.className = 'store-link'
+  link.textContent = label
+  link.title = '打开 Microsoft Store 的下载和更新页面'
+  link.setAttribute('aria-label', link.title)
+  link.onclick = async () => {
+    link.disabled = true
+    el('store-error').hidden = true
+    try {
+      await invoke('open_store_downloads')
+    } catch (error) {
+      if (!link.isConnected || node.hidden) return
+      el('store-error').textContent = typeof error === 'string' ? error : '请从开始菜单手动打开商店。'
+      el('store-error').hidden = false
+    } finally {
+      link.disabled = false
+    }
+  }
+  node.replaceChildren(text.slice(0, index), link, text.slice(index + label.length))
+}
+
 function showInstallTime(active) {
-  el('detail').hidden = true
+  el('detail').hidden = el('store-error').hidden = true
   if (!active) {
     clearInterval(timer)
     timer = undefined
@@ -25,8 +54,8 @@ function showInstallTime(active) {
     const seconds = Math.floor((performance.now() - start) / 1000)
     const time = [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
     el('elapsed').textContent = ' · 安装已用时 ' + time
-    if (last.percent < 43 && el('detail').hidden && performance.now() - lastUpdate >= 30000) {
-      el('detail').textContent = '商店暂未返回新进度，可在 Microsoft Store 的下载队列中查看。'
+    if (last.store && el('detail').hidden && performance.now() - lastUpdate >= 30000) {
+      setStoreHint(el('detail'), '商店暂未返回新进度，可在 Microsoft Store 的下载队列中查看。')
       el('detail').hidden = false
     }
   }
@@ -62,7 +91,7 @@ async function run() {
     showInstallTime(false)
     const launch = last.step === 4
     el('title').textContent = launch ? 'ChatGPT 启动失败' : 'ChatGPT 配置未完成'
-    el('message').textContent = error?.message || '配置中断，请重试。'
+    setStoreHint(el('message'), error?.message || '配置中断，请重试。')
     el('detail').textContent = error?.hint || '如需帮助，请复制错误信息并发送给管理员。'
     el('overall').hidden = true
     footer.hidden = el('detail').hidden = false

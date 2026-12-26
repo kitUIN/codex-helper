@@ -10,7 +10,7 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 | --- | --- |
 | 1. 下载助手 | 在服务商网站选择密钥和电脑架构，确认推理地址，下载专属 EXE。如果网站提供「完全访问」，仅在需要解除沙盒限制并关闭操作审批时勾选。 |
 | 2. 验证授权 | 双击 EXE。助手先在本机验签，再向配置服务发送 `check`，将短期授权绑定到本机实例。验证失败时停止，不安装桌面端，也不改写编程配置。 |
-| 3. 准备桌面端 | 检查应用身份、版本和启动入口。已安装且符合要求时直接继续。未安装时优先通过 Microsoft Store 安装。 |
+| 3. 准备桌面端 | 检查应用身份、版本和启动入口。已安装且符合要求时直接继续。未安装时默认优先下载官方离线包，服务商也可在构建时选择优先使用 Microsoft Store。 |
 | 4. 获取配置 | 桌面端就绪后，助手发送 `apply`。服务端再次验权，通过后才返回 API 密钥、推理地址、供应商、模型和权限设置。 |
 | 5. 备份并保存配置 | 如需修改已有的 `config.toml`，助手会先备份原文件。随后将密钥写入用户环境变量，在配置中引用变量名，并更新默认供应商、模型和推理强度。 |
 | 6. 启动并退出 | Windows 接受启动请求后，进度达到 100%，助手自动退出。若桌面端已在运行，请退出后重新打开以加载配置。 |
@@ -19,7 +19,9 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 
 ### 安装与本机配置
 
-- **安装条件**　桌面端最低版本为 `26.1218.0.0`。已安装的版本过低时，请先更新。若缺少 WinGet，或商店出现特定网络或源错误，助手会请求管理员权限，下载并校验官方离线包。只有离线安装脚本需要提权。
+- **安装条件**　桌面端最低版本为 `26.1218.0.0`。已安装的版本过低时，请先更新。首次安装需要联网，只有离线安装脚本会请求管理员权限。
+- **离线包安装**　Windows PowerShell 从 `https://persistent.oaistatic.com/codex-app-prod/` 下载对应系统架构的 `ChatGPT-x64.msix` 或 `ChatGPT-arm64.msix` 和 `ChatGPT-License.xml`。脚本验证数字签名、应用身份、架构和版本后，使用 `Add-AppxProvisionedPackage` 为本机预配应用，结束时清理临时文件。新用户登录时也可能获得该应用。
+- **备用安装方式**　首选方式不可用时，助手会复查安装状态，确认应用仍未安装后才尝试备用方式。每次运行最多切换一次。取消授权、校验失败、部署失败或商店长时间无进度时会停止，避免重复安装。
 - **查看进度**　窗口显示总体进度和安装用时。商店安装时，助手会显示 WinGet 返回的阶段或任务百分比。离线安装时，会显示已下载大小、许可证获取、签名校验和 Windows 部署进度。
 - **配置位置**　默认写入 `%USERPROFILE%\.codex\config.toml`。若设置了 `CODEX_HOME`，该值须为绝对路径，助手会使用该目录下的 `config.toml`。
 - **保留已有设置**　助手会更新自己创建且未被手动修改的供应商条目。遇到同名自定义条目时，会另建带数字后缀的条目。
@@ -42,7 +44,7 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 | 情况 | 操作 |
 | --- | --- |
 | 签名无效、授权过期或已绑定其他实例 | 从可信的服务商网站重新下载专属助手。 |
-| 商店长时间没有新进度 | 打开 Microsoft Store 查看下载队列。连续 5 分钟没有新进度时，助手会结束本次 WinGet 命令并复查应用。Windows 仍可能在后台安装，请确认队列状态后再重试。 |
+| 商店长时间没有新进度 | 等待 30 秒后，点击提示中带下划线的「Microsoft Store」即可查看下载队列。连续 5 分钟没有新进度时，助手会结束本次 WinGet 命令并复查应用。Windows 仍可能在后台安装，请确认队列状态后再重试。 |
 | 网络、安装或保存失败 | 排除问题后点击「重试」，从验权开始。若提示应用已预配，请注销 Windows 并重新登录后再运行。 |
 | 配置已保存，但启动失败 | 在当前窗口点击「重试启动」，只重新请求 Windows 启动桌面端。 |
 | 需要排查错误 | 点击「复制错误信息」，或查看 EXE 同目录下的同名 `.log` 文件。若助手窗口无法打开，请检查 Microsoft Edge WebView2 运行时。 |
@@ -68,20 +70,33 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 2. **准备密钥对。** 使用标准 Ed25519 库生成密钥对，将 32 字节原始公钥编码为标准 Base64。私钥只保存在签发端，切勿上传到 GitHub。
 3. **设置仓库变量。** 在自己的 Fork 中依次打开 **Settings → Secrets and variables → Actions → Variables → New repository variable**。将 **Name** 设为 `CODEX_HELPER_PUBLIC_KEY`，**Value** 填入上一步的 Base64 公钥，点击 **Add variable**。[发布工作流](.github/workflows/release.yml) 从 `vars.CODEX_HELPER_PUBLIC_KEY` 读取该[仓库变量](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables#creating-configuration-variables-for-a-repository)，并将它传给同名构建环境变量。
 
+### 选择桌面端安装顺序
+
+在 **Actions → Windows templates → Run workflow** 中，通过「桌面端安装顺序」下拉框（参数名 `install_priority`）选择 `offline` 或 `online`。保持默认值即可优先使用离线包。
+
+| 选项 | 首选方式 | 何时切换 |
+| --- | --- | --- |
+| `offline`（默认） | 下载官方 MSIX 安装包和许可证，需要管理员授权 | 安装包或许可证下载失败时，改用 WinGet 从 Microsoft Store 安装。 |
+| `online` | 使用 WinGet 从 Microsoft Store 安装 | 未找到 WinGet，或 WinGet 已退出并报告指定的网络或商店源错误时，改用官方离线包。 |
+
+手动构建以本次下拉框选择为准。推送版本标签和 Pull Request 构建读取可选的仓库变量 `CODEX_HELPER_INSTALL_PRIORITY`。设置路径与公钥变量相同，值为 `offline` 或 `online`，未设置时默认为 `offline`。本地构建也可以设置同名环境变量，例如在 PowerShell 中运行 `$env:CODEX_HELPER_INSTALL_PRIORITY = 'online'` 后再构建。
+
+安装顺序会写入本次构建的 x64 和 arm64 模板，可在工作流运行摘要中核对。修改设置只影响之后构建的模板，已下载的助手保持原有顺序。
+
 ### 手动构建
 
 **保存变量不会自动触发构建。** 在自己的 Fork 中打开 **Actions → Windows templates → Run workflow**，选择要构建的分支。
 
 - **只构建（默认）**　直接点击 **Run workflow**，无需创建标签。验证通过后，在本次运行的 **Artifacts** 中下载 `windows-templates`，解压后可得到 `ChatGPTHelper-x64.exe`、`ChatGPTHelper-arm64.exe` 和 `manifest.json`。
-- **同时发布**　如果下载服务从 GitHub Releases 拉取模板，勾选 **按 Cargo.toml 版本创建标签并发布 GitHub Release**，再点击 **Run workflow**。工作流会在本次构建的提交上创建版本标签（例如 `v1.0.1`），并将上述三个文件发布到 **Releases**。请使用尚未发布的版本号，工作流不会移动已有标签或覆盖已有 Release。
+- **同时发布**　如果下载服务从 GitHub Releases 拉取模板，勾选 **按 Cargo.toml 版本创建标签并发布 GitHub Release**，再点击 **Run workflow**。工作流会在本次构建的提交上创建版本标签（例如 `v1.0.2`），并将上述三个文件发布到 **Releases**。请使用尚未发布的版本号，工作流不会移动已有标签或覆盖已有 Release。
 
 ### 推送版本标签自动发布
 
-也可以直接推送标签。克隆自己的 Fork，确认 `origin` 指向该仓库。在要发布的提交上创建并推送新标签，标签必须是 `v` 加上 `Cargo.toml` 中的版本号。例如，版本为 `1.0.1` 且该标签尚未使用时，运行以下命令。
+也可以直接推送标签。克隆自己的 Fork，确认 `origin` 指向该仓库。在要发布的提交上创建并推送新标签，标签必须是 `v` 加上 `Cargo.toml` 中的版本号。例如，版本为 `1.0.2` 且该标签尚未使用时，运行以下命令。
 
 ```sh
-git tag v1.0.1
-git push origin refs/tags/v1.0.1
+git tag v1.0.2
+git push origin refs/tags/v1.0.2
 ```
 
 在 Fork 的 **Actions → Windows templates** 查看构建进度。成功后，从该仓库的 **Releases** 下载同一版本的两个 EXE 和 [清单脚本](scripts/manifest.py) 生成的 `manifest.json`。Pull Request 构建使用测试公钥，不发布正式模板。
@@ -109,7 +124,7 @@ CODEX-HELPER-3\n<version>\n<arch>\n<mode>\n<origin>\n<grant>\n<signature>
 
 | 字段 | 编码与约束 |
 | --- | --- |
-| `version`、`arch` | 与模板一致，例如 `1.0.1` 和 `x64`。版本不带 `v`，架构为 `x64` 或 `arm64`。 |
+| `version`、`arch` | 与模板一致，例如 `1.0.2` 和 `x64`。版本不带 `v`，架构为 `x64` 或 `arm64`。 |
 | `mode` | 签名策略。`ed25519` 验证资源签名，`ed25519+authenticode` 额外要求 Windows 验证整个 EXE 的签名。 |
 | `origin` | 规范化的 HTTPS 源。域名小写，省略默认端口 `:443`，可带非默认端口。不含用户信息、路径、末尾斜杠、查询参数或片段。 |
 | `grant` | `v1.<key_id>.<sealed>`。`key_id` 匹配 `[A-Za-z][A-Za-z0-9_-]{0,63}`，`sealed` 为 80 个无填充的 Base64URL 字符。请勿在授权码中放入 API 密钥。 |
@@ -160,7 +175,7 @@ X-Helper-Instance: <instance>
 #### `check` 验证授权并绑定实例
 
 ```json
-{"phase": "check", "client_version": "1.0.1", "arch": "x64"}
+{"phase": "check", "client_version": "1.0.2", "arch": "x64"}
 ```
 
 服务端核对授权的有效期、撤销状态、配置源、版本和架构，并检查关联密钥是否可用。首次成功时原子地绑定 `X-Helper-Instance` 的摘要，后续只接受同一实例，重试不延长有效期。
@@ -180,7 +195,7 @@ X-Helper-Instance: <instance>
 #### `apply` 领取当前配置
 
 ```json
-{"phase": "apply", "client_version": "1.0.1", "arch": "x64"}
+{"phase": "apply", "client_version": "1.0.2", "arch": "x64"}
 ```
 
 桌面端就绪后，服务端须重新校验授权、实例绑定、密钥状态和模型权限，确认推理地址仍与签发时一致，再返回当前生效的配置。以下 `data` 字段均为必填，布尔值为 `false` 时也要返回。

@@ -70,11 +70,11 @@ fn installed() -> Result<Option<String>> {
 
 fn offline_progress(line: &str) -> Option<(u8, String)> {
     let (percent, message) = match line {
-        "elevated" => (46, "已获得管理员权限，正在准备离线安装…"),
-        "package" => (47, "正在连接官方下载站，准备下载离线安装包…"),
-        "license" => (53, "离线安装包已下载，正在获取应用许可证…"),
-        "signature" => (54, "正在验证离线安装包的数字签名…"),
-        "identity" => (55, "正在检查发布者、系统架构和应用版本…"),
+        "elevated" => (31, "已获得管理员权限，正在准备离线安装…"),
+        "package" => (32, "正在连接官方下载站，准备下载离线安装包…"),
+        "license" => (45, "离线安装包已下载，正在获取应用许可证…"),
+        "signature" => (50, "正在验证离线安装包的数字签名…"),
+        "identity" => (53, "正在检查发布者、系统架构和应用版本…"),
         "deploy" => (56, "Windows 正在部署桌面端，可能需要几分钟。"),
         _ => {
             let (event, value) = line.split_once(' ')?;
@@ -87,7 +87,7 @@ fn offline_progress(line: &str) -> Option<(u8, String)> {
                     if total > 0 && done <= total as u64 {
                         let ratio = done as f64 / total as f64;
                         return Some((
-                            47 + (ratio * 5.) as u8,
+                            32 + (ratio * 12.) as u8,
                             format!(
                                 "正在下载离线安装包，{mib:.1} / {:.1} MiB（{}%）",
                                 total as f64 / 1048576.0,
@@ -95,7 +95,7 @@ fn offline_progress(line: &str) -> Option<(u8, String)> {
                             ),
                         ));
                     }
-                    return Some((47, format!("正在下载离线安装包，已下载 {mib:.1} MiB…")));
+                    return Some((32, format!("正在下载离线安装包，已下载 {mib:.1} MiB…")));
                 }
                 "error" => {
                     let code = u32::from_str_radix(value, 16).ok()?;
@@ -114,49 +114,84 @@ fn offline_progress(line: &str) -> Option<(u8, String)> {
     Some((percent, message.into()))
 }
 
-fn offline(app: &tauri::AppHandle) -> Result<String> {
-    progress(
-        app,
-        1,
-        45,
-        "商店不可用，请在 Windows 提示中允许安装官方离线包。",
-    );
-    let mut stage = 45;
+#[derive(Debug, PartialEq)]
+enum OfflineOutcome {
+    Provisioned,
+    DownloadFailed,
+}
+
+// Progress can be unavailable across user accounts. Only trust the installer exit code.
+fn offline_outcome(code: u32) -> Result<OfflineOutcome> {
+    match code {
+        0 => Ok(OfflineOutcome::Provisioned),
+        20 => Ok(OfflineOutcome::DownloadFailed),
+        21 => Err("离线包未通过签名或应用身份校验，已停止安装。"),
+        _ => Err("离线部署未完成。请检查管理员授权和系统策略。"),
+    }
+}
+
+fn offline(app: &tauri::AppHandle, fallback: bool) -> Result<Option<String>> {
+    let (start, message) = if fallback {
+        (
+            45,
+            "商店不可用，正在改用官方离线包。请在 Windows 提示中授权。",
+        )
+    } else {
+        (
+            30,
+            "请在 Windows 提示中授权，以便下载并为本机安装官方离线包。",
+        )
+    };
+    progress(app, 1, start, message);
     let code = process::install_offline(|line| {
         if let Some((percent, detail)) = offline_progress(line) {
-            stage = percent;
-            progress(app, 1, percent, &detail);
+            // Reserve the earlier part of the progress bar for a previous Store attempt.
+            let overall = if fallback {
+                start + (percent - 30) / 2
+            } else {
+                percent
+            };
+            progress(app, 1, overall, &detail);
             return true;
         }
         false
     })?;
-    if code != 0 {
-        return Err(match stage {
-            47..=53 => "离线包或许可证下载失败，请检查网络后重试。",
-            54..=55 => "离线包未通过签名或应用身份校验，已停止安装。",
-            _ => "离线部署未完成。请检查管理员授权和系统策略。",
-        });
+    if offline_outcome(code)? == OfflineOutcome::Provisioned {
+        progress(
+            app,
+            1,
+            58,
+            "离线部署完成，正在检查当前用户的应用和启动入口…",
+        );
+        let id = installed()?.ok_or("已预配应用，请注销 Windows 并重新登录后再运行助手。")?;
+        return Ok(Some(id));
     }
+
     progress(
         app,
         1,
-        58,
-        "离线部署完成，正在检查当前用户的应用和启动入口…",
+        if fallback { 58 } else { 45 },
+        "离线包或许可证下载失败，正在复查桌面端安装状态…",
     );
-    installed()?.ok_or("已预配应用，请注销 Windows 并重新登录后再运行助手。")
+    installed()
 }
 
-pub fn prepare(app: &tauri::AppHandle) -> Result<String> {
+fn online(app: &tauri::AppHandle, fallback: bool) -> Result<Option<String>> {
+    let outcome = store::install(app, fallback)?;
+    progress(
+        app,
+        1,
+        if fallback { 58 } else { 43 },
+        "正在复查商店安装结果和启动入口…",
+    );
     if let Some(id) = installed()? {
-        return Ok(id);
-    }
-    let outcome = store::install(app)?;
-    progress(app, 1, 43, "正在复查桌面端安装状态和启动入口…");
-    if let Some(id) = installed()? {
-        return Ok(id);
+        return Ok(Some(id));
     }
     match outcome {
-        store::Outcome::Offline => offline(app),
+        store::Outcome::Missing if fallback => {
+            Err("离线下载失败，且未找到 WinGet。请检查网络后重试或手动安装桌面端。")
+        }
+        store::Outcome::Missing | store::Outcome::Unavailable => Ok(None),
         store::Outcome::TimedOut => Err(
             "商店安装 5 分钟没有新进度。请在 Microsoft Store 查看下载队列，确认安装结束后重试。",
         ),
@@ -168,6 +203,42 @@ pub fn prepare(app: &tauri::AppHandle) -> Result<String> {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Method {
+    Offline,
+    Online,
+}
+
+// Only Ok(None) permits switching methods. Cancellations, timeouts and validation
+// errors stop the run, even when another method is available.
+fn install_in_order(
+    priority: &str,
+    mut attempt: impl FnMut(Method, bool) -> Result<Option<String>>,
+) -> Result<String> {
+    let (first, second) = match priority {
+        "offline" => (Method::Offline, Method::Online),
+        "online" => (Method::Online, Method::Offline),
+        _ => return Err("安装顺序配置无效。"),
+    };
+    if let Some(id) = attempt(first, false)? {
+        return Ok(id);
+    }
+    attempt(second, true)?.ok_or("离线下载和 Microsoft Store 均不可用。请检查网络后重试。")
+}
+
+pub fn prepare(app: &tauri::AppHandle) -> Result<String> {
+    const PRIORITY: &str = env!("CODEX_HELPER_INSTALL_PRIORITY");
+    if let Some(id) = installed()? {
+        return Ok(id);
+    }
+    run_log::write(format_args!("桌面端安装优先方式 {PRIORITY}"));
+    install_in_order(PRIORITY, |method, fallback| match method {
+        Method::Offline => offline(app, fallback),
+        Method::Online => online(app, fallback),
+    })
+}
+
 pub fn launch(id: &str) -> Result<()> {
     let err = "配置已保存。桌面端启动失败，请重试启动。";
     unsafe {
@@ -191,14 +262,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn both_priorities_switch_at_most_once() {
+        for (priority, first, second) in [
+            ("offline", Method::Offline, Method::Online),
+            ("online", Method::Online, Method::Offline),
+        ] {
+            let mut calls = vec![];
+            let result = install_in_order(priority, |method, fallback| {
+                calls.push((method, fallback));
+                Ok(None)
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, [(first, false), (second, true)]);
+
+            for outcome in [Ok(Some("App".to_owned())), Err("已取消")] {
+                let result = install_in_order(priority, |method, fallback| {
+                    assert_eq!(method, first);
+                    assert!(!fallback);
+                    outcome.clone()
+                });
+                assert_eq!(result, outcome.map(Option::unwrap));
+            }
+        }
+    }
+
+    #[test]
     fn detect_only() {
         super::installed().unwrap();
     }
 
     #[test]
+    fn only_download_failures_allow_store_fallback() {
+        assert_eq!(offline_outcome(0), Ok(OfflineOutcome::Provisioned));
+        assert_eq!(offline_outcome(20), Ok(OfflineOutcome::DownloadFailed));
+        for code in [1, 21, 1223, u32::MAX] {
+            assert!(offline_outcome(code).is_err());
+        }
+    }
+
+    #[test]
     fn offline_events_only_expose_known_fields() {
         let (stage, detail) = offline_progress("bytes 1048576 2097152").unwrap();
-        assert_eq!(stage, 49);
+        assert_eq!(stage, 38);
         assert!(detail.contains("1.0 / 2.0 MiB（50%）"));
         let (_, unknown) = offline_progress("bytes 1048576 -1").unwrap();
         assert!(unknown.contains("1.0 MiB"));
