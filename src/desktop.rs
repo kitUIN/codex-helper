@@ -1,3 +1,4 @@
+pub(crate) mod backup;
 mod process;
 mod store;
 
@@ -71,23 +72,77 @@ fn installed() -> Result<Option<String>> {
 fn offline_progress(line: &str) -> Option<(u8, String)> {
     let (percent, message) = match line {
         "elevated" => (31, "已获得管理员权限，正在准备离线安装…"),
-        "package" => (32, "正在连接官方下载站，准备下载离线安装包…"),
-        "license" => (45, "离线安装包已下载，正在获取应用许可证…"),
+        "catalog" => (32, "正在通过微软商品目录查找 ChatGPT…"),
+        "cookie" => (32, "正在连接 Windows Update 获取安装包信息…"),
+        "resolve" => (33, "已找到匹配的 MSIX，正在获取微软下载链接…"),
+        "package" => (33, "正在从微软文件服务器下载离线安装包…"),
+        "lookup" => (33, "主线路不可用，正在向备用站 rg-adguard 查询下载链接…"),
+        "metadata" => (33, "正在向微软核对备用链接对应的安装包摘要…"),
+        "https-only" => (33, "未获取到微软摘要，仅尝试 HTTPS 下载…"),
+        "cdn" => (33, "已取得备用链接，正在从微软文件服务器重新下载…"),
+        "timeout" => {
+            run_log::write(format_args!("离线下载请求超时"));
+            return None;
+        }
+        "resume-unavailable" => {
+            run_log::write(format_args!("无法确认安装包版本或下载范围，已停止续传"));
+            return None;
+        }
+        "digest" => (47, "正在核对安装包大小和微软提供的 SHA-256…"),
         "signature" => (50, "正在验证离线安装包的数字签名…"),
         "identity" => (53, "正在检查发布者、系统架构和应用版本…"),
-        "deploy" => (56, "Windows 正在部署桌面端，可能需要几分钟。"),
+        "local-license" => (54, "正在检查助手同目录的可选离线许可证…"),
+        "provision" => (56, "已验证本地许可证，Windows 正在为本机预配桌面端…"),
+        "deploy" => (56, "Windows 正在为当前用户安装桌面端，可能需要几分钟。"),
         _ => {
             let (event, value) = line.split_once(' ')?;
             match event {
-                "bytes" => {
+                "sync" => {
+                    let round @ 1..=6 = value.parse::<u8>().ok()? else {
+                        return None;
+                    };
+                    return Some((
+                        32,
+                        format!("正在查询 Windows Update 的安装包信息（第 {round} 轮）…"),
+                    ));
+                }
+                "retry" => {
+                    let attempt @ 2..=3 = value.strip_prefix("package ")?.parse::<u8>().ok()?
+                    else {
+                        return None;
+                    };
+                    return Some((
+                        33,
+                        format!("网络请求未成功，正在重新获取离线安装包（第 {attempt}/3 次）…"),
+                    ));
+                }
+                "bytes" | "resume" => {
+                    let (value, retry) = if event == "resume" {
+                        let (sizes, attempt) = value.rsplit_once(' ')?;
+                        let attempt @ 2..=3 = attempt.parse::<u8>().ok()? else {
+                            return None;
+                        };
+                        (sizes, Some(attempt))
+                    } else {
+                        (value, None)
+                    };
                     let (done, total) = value.split_once(' ')?;
                     let done = done.parse::<u64>().ok()?;
                     let total = total.parse::<i64>().ok()?;
                     let mib = done as f64 / 1048576.0;
                     if total > 0 && done <= total as u64 {
                         let ratio = done as f64 / total as f64;
+                        let stage = 33 + (ratio * 12.) as u8;
+                        if let Some(attempt) = retry {
+                            return Some((
+                                stage,
+                                format!(
+                                    "下载中断，正在从 {mib:.1} MiB 处续传（第 {attempt}/3 次）…"
+                                ),
+                            ));
+                        }
                         return Some((
-                            32 + (ratio * 12.) as u8,
+                            stage,
                             format!(
                                 "正在下载离线安装包，{mib:.1} / {:.1} MiB（{}%）",
                                 total as f64 / 1048576.0,
@@ -95,11 +150,18 @@ fn offline_progress(line: &str) -> Option<(u8, String)> {
                             ),
                         ));
                     }
-                    return Some((32, format!("正在下载离线安装包，已下载 {mib:.1} MiB…")));
+                    return retry
+                        .is_none()
+                        .then(|| (33, format!("正在下载离线安装包，已下载 {mib:.1} MiB…")));
                 }
-                "error" => {
+                "error" | "lookup-error" | "download-error" => {
                     let code = u32::from_str_radix(value, 16).ok()?;
-                    run_log::write(format_args!("离线安装错误码 0x{code:08X}"));
+                    let stage = match event {
+                        "lookup-error" => "微软安装包查询失败",
+                        "download-error" => "微软安装包下载失败",
+                        _ => "离线安装失败",
+                    };
+                    run_log::write(format_args!("{stage}，错误码 0x{code:08X}"));
                     return None;
                 }
                 "http" => {
@@ -116,34 +178,31 @@ fn offline_progress(line: &str) -> Option<(u8, String)> {
 
 #[derive(Debug, PartialEq)]
 enum OfflineOutcome {
-    Provisioned,
+    Installed,
     DownloadFailed,
 }
 
 // Progress can be unavailable across user accounts. Only trust the installer exit code.
 fn offline_outcome(code: u32) -> Result<OfflineOutcome> {
     match code {
-        0 => Ok(OfflineOutcome::Provisioned),
+        0 => Ok(OfflineOutcome::Installed),
         20 => Ok(OfflineOutcome::DownloadFailed),
-        21 => Err("离线包未通过签名或应用身份校验，已停止安装。"),
-        _ => Err("离线部署未完成。请检查管理员授权和系统策略。"),
+        21 => Err("离线包未通过摘要、签名或应用身份校验，已停止安装。"),
+        22 => Err("未能验证本地 ChatGPT-License.xml，请检查该文件或移走后重试。"),
+        23 => Err("无法写入离线安装包，请检查系统盘空间和目录权限。"),
+        _ => Err("离线部署未完成。请检查管理员授权、应用许可和系统策略。"),
     }
 }
 
 fn offline(app: &tauri::AppHandle, fallback: bool) -> Result<Option<String>> {
     let (start, message) = if fallback {
-        (
-            45,
-            "商店不可用，正在改用官方离线包。请在 Windows 提示中授权。",
-        )
+        (45, "商店不可用，正在改用离线包。请在 Windows 提示中授权。")
     } else {
-        (
-            30,
-            "请在 Windows 提示中授权，以便下载并为本机安装官方离线包。",
-        )
+        (30, "请使用当前账户在 Windows 提示中授权，以便安装离线包。")
     };
     progress(app, 1, start, message);
-    let code = process::install_offline(|line| {
+    let mut highest = start;
+    let code = process::install_offline(app, |line| {
         if let Some((percent, detail)) = offline_progress(line) {
             // Reserve the earlier part of the progress bar for a previous Store attempt.
             let overall = if fallback {
@@ -151,19 +210,21 @@ fn offline(app: &tauri::AppHandle, fallback: bool) -> Result<Option<String>> {
             } else {
                 percent
             };
-            progress(app, 1, overall, &detail);
+            highest = highest.max(overall);
+            progress(app, 1, highest, &detail);
             return true;
         }
         false
     })?;
-    if offline_outcome(code)? == OfflineOutcome::Provisioned {
+    if offline_outcome(code)? == OfflineOutcome::Installed {
         progress(
             app,
             1,
             58,
             "离线部署完成，正在检查当前用户的应用和启动入口…",
         );
-        let id = installed()?.ok_or("已预配应用，请注销 Windows 并重新登录后再运行助手。")?;
+        let id =
+            installed()?.ok_or("当前用户尚未检测到应用。请确认授权账户，注销并重新登录后重试。")?;
         return Ok(Some(id));
     }
 
@@ -171,7 +232,7 @@ fn offline(app: &tauri::AppHandle, fallback: bool) -> Result<Option<String>> {
         app,
         1,
         if fallback { 58 } else { 45 },
-        "离线包或许可证下载失败，正在复查桌面端安装状态…",
+        "离线包下载失败，正在复查桌面端安装状态…",
     );
     installed()
 }
@@ -293,18 +354,38 @@ mod tests {
 
     #[test]
     fn only_download_failures_allow_store_fallback() {
-        assert_eq!(offline_outcome(0), Ok(OfflineOutcome::Provisioned));
+        assert_eq!(offline_outcome(0), Ok(OfflineOutcome::Installed));
         assert_eq!(offline_outcome(20), Ok(OfflineOutcome::DownloadFailed));
-        for code in [1, 21, 1223, u32::MAX] {
+        for code in [1, 21, 22, 23, 1223, u32::MAX] {
             assert!(offline_outcome(code).is_err());
         }
     }
 
     #[test]
     fn offline_events_only_expose_known_fields() {
+        assert_eq!(offline_progress("catalog").unwrap().0, 32);
+        assert_eq!(offline_progress("sync 3").unwrap().0, 32);
+        assert!(offline_progress("sync 7").is_none());
+        assert!(offline_progress("sync private").is_none());
+        assert!(offline_progress("lookup").unwrap().1.contains("rg-adguard"));
+        assert_eq!(offline_progress("digest").unwrap().0, 47);
+        assert_eq!(offline_progress("package").unwrap().0, 33);
+        assert!(
+            offline_progress("retry package 3")
+                .unwrap()
+                .1
+                .contains("3/3")
+        );
+        assert!(offline_progress("retry package 4").is_none());
+        assert!(offline_progress("retry private 2").is_none());
         let (stage, detail) = offline_progress("bytes 1048576 2097152").unwrap();
-        assert_eq!(stage, 38);
+        assert_eq!(stage, 39);
         assert!(detail.contains("1.0 / 2.0 MiB（50%）"));
+        let (resumed, detail) = offline_progress("resume 1048576 2097152 2").unwrap();
+        assert_eq!(resumed, stage);
+        assert!(detail.contains("续传") && detail.contains("2/3"));
+        assert!(offline_progress("resume 100 10 2").is_none());
+        assert!(offline_progress("resume 100 1000 private").is_none());
         let (_, unknown) = offline_progress("bytes 1048576 -1").unwrap();
         assert!(unknown.contains("1.0 MiB"));
         assert!(!unknown.contains('%'));

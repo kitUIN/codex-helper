@@ -40,6 +40,16 @@ button:hover { background:var(--hover) }
 .store-link:hover { background:transparent; text-decoration-thickness:2px }
 .store-link:disabled { cursor:progress; opacity:.7 }
 #close { background:var(--accent); color:var(--on-accent); border-color:#ffffff15 }
+#backup { display:flex; flex-direction:column; gap:3px; height:100%; padding:11px 20px; font-size:13px; line-height:18px; overflow-y:auto }
+.backup-heading, .backup-actions { display:flex; align-items:center; gap:8px }
+.backup-heading { justify-content:space-between; margin-bottom:3px }
+.backup-heading h1 { margin:0; font-size:18px }
+#remaining { font-variant-numeric:tabular-nums; opacity:.8 }
+#backup-link { width:100%; margin-top:4px; border-radius:4px; padding:5px 8px; border:1px solid var(--line); font:inherit }
+#backup-note { color:var(--accent) }
+.backup-actions { margin-top:auto; padding-top:4px }
+#visit-backup { flex:1.4 }
+#use-backup { background:var(--accent); color:var(--on-accent) }
 #close:hover { opacity:.92 }
 button:active, #close:active { opacity:.8; box-shadow:none }
 button:focus-visible { outline:2px solid var(--text); outline-offset:2px }

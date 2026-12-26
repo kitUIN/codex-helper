@@ -208,25 +208,31 @@ async fn setup(app: AppHandle) -> std::result::Result<(), run_log::Failure> {
 
 #[tauri::command]
 fn open_store_downloads() -> Result<()> {
+    open_page(
+        "ms-windows-store://downloadsandupdates",
+        "无法打开 Microsoft Store，请从开始菜单手动打开商店。",
+    )
+}
+
+fn open_page(uri: &'static str, failure: &'static str) -> Result<()> {
     use windows_sys::Win32::UI::Shell::{
         SEE_MASK_ASYNCOK, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW,
     };
 
-    // The WebView can only request this fixed Store page, never an arbitrary URI.
+    // The commands above only accept fixed, built-in destinations.
+    let uri: Vec<_> = uri.encode_utf16().chain([0]).collect();
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI,
         lpVerb: w!("open"),
-        lpFile: w!("ms-windows-store://downloadsandupdates"),
+        lpFile: uri.as_ptr(),
         nShow: SW_SHOWNORMAL,
         ..Default::default()
     };
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         let code = std::io::Error::last_os_error().raw_os_error();
-        run_log::write(format_args!(
-            "打开 Microsoft Store 下载页失败，系统错误码 {code:?}"
-        ));
-        return Err("无法打开 Microsoft Store，请从开始菜单手动打开商店。");
+        run_log::write(format_args!("{failure} 系统错误码 {code:?}"));
+        return Err(failure);
     }
     Ok(())
 }
@@ -238,7 +244,12 @@ fn main() {
         env::consts::ARCH
     ));
     if tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![setup, open_store_downloads])
+        .invoke_handler(tauri::generate_handler![
+            setup,
+            open_store_downloads,
+            desktop::backup::open_backup_site,
+            desktop::backup::submit_backup_link
+        ])
         .run(tauri::generate_context!())
         .is_err()
     {

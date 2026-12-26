@@ -9,6 +9,60 @@ let running = false
 let listening = false
 let timer
 let lastUpdate
+let backupTimer
+
+function showBackup(prompt) {
+  clearInterval(backupTimer)
+  el('backup-link').value = ''
+  el('backup-note').hidden = true
+  el('backup').hidden = !prompt
+  el('status').hidden = !!prompt
+  el('overall').hidden = !!prompt || !running
+  if (!prompt) return
+  el('product').textContent = prompt.product
+  el('package-name').textContent = 'OpenAI.Codex 的 ' + prompt.arch + ' .msix 包'
+  const deadline = Date.now() + prompt.seconds * 1000
+  const tick = () => {
+    const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+    el('remaining').textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + ' 后自动跳过'
+  }
+  tick()
+  backupTimer = setInterval(tick, 1000)
+  el('visit-backup').focus()
+}
+
+function backupNote(text) {
+  el('backup-note').textContent = text
+  el('backup-note').hidden = false
+}
+
+el('visit-backup').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(el('product').textContent)
+    backupNote('商品 ID 已复制，验证后请复制安装包链接。')
+  } catch {
+    backupNote('请手动复制上方商品 ID。')
+  }
+  try {
+    await invoke('open_backup_site')
+  } catch {
+    backupNote('请手动打开 https://store.rg-adguard.net/ 完成验证。')
+  }
+}
+
+async function submitBackup(link) {
+  try {
+    await invoke('submit_backup_link', { link })
+  } catch (error) {
+    backupNote(typeof error === 'string' ? error : '未能提交，请重试。')
+    el('backup-link').focus()
+  }
+}
+el('skip-backup').onclick = () => submitBackup(null)
+el('backup').onsubmit = event => {
+  event.preventDefault()
+  submitBackup(el('backup-link').value.trim())
+}
 
 function setStoreHint(node, text) {
   const label = 'Microsoft Store'
@@ -82,12 +136,14 @@ async function run() {
   progress(last.step === 4 ? last : initial)
   try {
     if (!listening) {
+      await window.__TAURI__.event.listen('backup-prompt', ({ payload }) => showBackup(payload))
       await window.__TAURI__.event.listen('progress', ({ payload }) => progress(payload))
       listening = true
     }
     await invoke('setup')
   } catch (error) {
     running = false
+    showBackup(null)
     showInstallTime(false)
     const launch = last.step === 4
     el('title').textContent = launch ? 'ChatGPT 启动失败' : 'ChatGPT 配置未完成'
@@ -112,6 +168,11 @@ el('copy').onclick = async () => {
   }
 }
 document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !el('backup').hidden) {
+    event.preventDefault()
+    submitBackup(null)
+    return
+  }
   if (event.key === 'Escape' && (!running || last.step < 3)) current.close()
 })
 run()
