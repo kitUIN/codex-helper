@@ -47,7 +47,7 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 
 ## 2. 通用对接指南
 
-首次接入请先 **Fork 本仓库，在自己的 Fork 中配置公钥，再推送版本标签触发构建**。助手会把公钥编入 EXE，下载服务须使用对应的私钥签发授权。
+首次接入请先 **Fork 本仓库，在自己的 Fork 中配置公钥，再手动构建或推送版本标签**。助手会把公钥编入 EXE，下载服务须使用对应的私钥签发授权。
 
 接入方可以用任意后端语言实现下载和配置接口，两个接口可以部署在同一服务中。
 
@@ -64,22 +64,29 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 2. **准备密钥对。** 使用标准 Ed25519 库生成密钥对，将 32 字节原始公钥编码为标准 Base64。私钥只保存在签发端，切勿上传到 GitHub。
 3. **设置仓库变量。** 在自己的 Fork 中依次打开 **Settings → Secrets and variables → Actions → Variables → New repository variable**。将 **Name** 设为 `CODEX_HELPER_PUBLIC_KEY`，**Value** 填入上一步的 Base64 公钥，点击 **Add variable**。[发布工作流](.github/workflows/release.yml) 从 `vars.CODEX_HELPER_PUBLIC_KEY` 读取该[仓库变量](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables#creating-configuration-variables-for-a-repository)，并将它传给同名构建环境变量。
 
-### 推送版本标签触发构建
+### 手动构建
 
-**保存变量不会自动触发构建。** 克隆自己的 Fork，确认 `origin` 指向该仓库。在要发布的提交上创建并推送新标签，标签必须是 `v` 加上 `Cargo.toml` 中的版本号。例如，版本为 `1.0.0` 且该标签尚未使用时，运行以下命令。
+**保存变量不会自动触发构建。** 在自己的 Fork 中打开 **Actions → Windows templates → Run workflow**，选择要构建的分支。
+
+- **只构建（默认）**　直接点击 **Run workflow**，无需创建标签。验证通过后，在本次运行的 **Artifacts** 中下载 `windows-templates`，解压后可得到 `ChatGPTHelper-x64.exe`、`ChatGPTHelper-arm64.exe` 和 `manifest.json`。
+- **同时发布**　如果下载服务从 GitHub Releases 拉取模板，勾选 **按 Cargo.toml 版本创建标签并发布 GitHub Release**，再点击 **Run workflow**。工作流会在本次构建的提交上创建版本标签（例如 `v1.0.0`），并将上述三个文件发布到 **Releases**。请使用尚未发布的版本号，工作流不会移动已有标签或覆盖已有 Release。
+
+### 推送版本标签自动发布
+
+也可以直接推送标签。克隆自己的 Fork，确认 `origin` 指向该仓库。在要发布的提交上创建并推送新标签，标签必须是 `v` 加上 `Cargo.toml` 中的版本号。例如，版本为 `1.0.0` 且该标签尚未使用时，运行以下命令。
 
 ```sh
 git tag v1.0.0
 git push origin refs/tags/v1.0.0
 ```
 
-在 Fork 的 **Actions → Windows templates** 查看构建进度。成功后，从该仓库的 **Releases** 下载同一版本的 `ChatGPTHelper-x64.exe`、`ChatGPTHelper-arm64.exe` 和 [清单脚本](scripts/manifest.py) 生成的 `manifest.json`。Pull Request 构建使用测试公钥，不发布正式模板。
+在 Fork 的 **Actions → Windows templates** 查看构建进度。成功后，从该仓库的 **Releases** 下载同一版本的两个 EXE 和 [清单脚本](scripts/manifest.py) 生成的 `manifest.json`。Pull Request 构建使用测试公钥，不发布正式模板。
 
-同一签名方的多个站点可以共用模板。更换密钥对时，请更新仓库变量，递增版本号并同步更新 `Cargo.lock`，提交后推送对应的新标签，再更新签发端的清单摘要。
+同一签名方的多个站点可以共用模板。更换密钥对时，请更新仓库变量，递增版本号并同步更新 `Cargo.lock`，提交后用上述任一方式发布新版本，再更新签发端的清单摘要。
 
 ### 校验模板
 
-1. **校验清单。** 从上述标签构建的运行摘要中取得并固定 `CODEX_HELPER_MANIFEST_SHA256`，用它校验清单原始字节。确认 `version` 与目标版本一致，`ed25519_public_key` 与签发端公钥一致，且 `resource_version = 3`、`resource_id = 501`、`capacity = 4096`。
+1. **校验清单。** 从生成这批文件的工作流运行摘要中取得并固定 `CODEX_HELPER_MANIFEST_SHA256`，用它校验清单原始字节。确认 `version` 与目标版本一致，`ed25519_public_key` 与签发端公钥一致，且 `resource_version = 3`、`resource_id = 501`、`capacity = 4096`。
 2. **校验模板。** 按 `assets[arch]` 核对文件名、大小、SHA-256 和 PE 架构。确认 `offset` 指向 PE 资源 `RT_RCDATA`（类型 10，ID 501）的起始字节，且整个资源位于文件内。偏移量从文件开头计算，随版本和架构变化。
 
 将两个架构的模板和 `manifest.json` 放在 `dist/` 下，在仓库根目录用 PowerShell 运行 [`./scripts/test-resource.ps1`](scripts/test-resource.ps1)，验证资源格式、模板完整性和签名策略。

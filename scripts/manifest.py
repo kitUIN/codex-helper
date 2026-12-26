@@ -58,8 +58,9 @@ def inspect(path, arch, public_key):
 
 if __name__ == "__main__":
     version = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf8"))["package"]["version"]
-    if os.getenv("GITHUB_EVENT_NAME") != "pull_request" and os.environ["GITHUB_REF_NAME"] != "v" + version:
-        raise ValueError("tag must match Cargo.toml")
+    if os.getenv("GITHUB_EVENT_NAME") == "push" or os.getenv("GITHUB_REF_TYPE") == "tag":
+        if os.environ["GITHUB_REF_NAME"] != "v" + version:
+            raise ValueError("tag must match Cargo.toml")
     public_key = base64.b64decode(os.environ["CODEX_HELPER_PUBLIC_KEY"], validate=True)
     if len(public_key) != 32 or not any(public_key):
         raise ValueError("invalid Ed25519 public key")
