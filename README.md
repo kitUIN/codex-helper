@@ -106,15 +106,15 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 **保存变量不会自动触发构建。** 在自己的 Fork 中打开 **Actions → Windows templates → Run workflow**，选择要构建的分支。
 
 - **只构建（默认）**　直接点击 **Run workflow**，无需创建标签。验证通过后，在本次运行的 **Artifacts** 中下载 `windows-templates`，解压后可得到 `ChatGPTHelper-x64.exe`、`ChatGPTHelper-arm64.exe` 和 `manifest.json`。
-- **同时发布**　如果下载服务从 GitHub Releases 拉取模板，勾选 **按 Cargo.toml 版本创建标签并发布 GitHub Release**，再点击 **Run workflow**。工作流会在本次构建的提交上创建版本标签（例如 `v1.0.2`），并将上述三个文件发布到 **Releases**。请使用尚未发布的版本号，工作流不会移动已有标签或覆盖已有 Release。
+- **同时发布**　如果下载服务从 GitHub Releases 拉取模板，勾选 **按 Cargo.toml 版本创建标签并发布 GitHub Release**，再点击 **Run workflow**。工作流会在本次构建的提交上创建版本标签（例如 `v1.0.3`），并将上述三个文件发布到 **Releases**。请使用尚未发布的版本号，工作流不会移动已有标签或覆盖已有 Release。
 
 ### 推送版本标签自动发布
 
-也可以直接推送标签。克隆自己的 Fork，确认 `origin` 指向该仓库。在要发布的提交上创建并推送新标签，标签必须是 `v` 加上 `Cargo.toml` 中的版本号。例如，版本为 `1.0.2` 且该标签尚未使用时，运行以下命令。
+也可以直接推送标签。克隆自己的 Fork，确认 `origin` 指向该仓库。在要发布的提交上创建并推送新标签，标签必须是 `v` 加上 `Cargo.toml` 中的版本号。例如，版本为 `1.0.3` 且该标签尚未使用时，运行以下命令。
 
 ```sh
-git tag v1.0.2
-git push origin refs/tags/v1.0.2
+git tag v1.0.3
+git push origin refs/tags/v1.0.3
 ```
 
 在 Fork 的 **Actions → Windows templates** 查看构建进度。成功后，从该仓库的 **Releases** 下载同一版本的两个 EXE 和 [清单脚本](scripts/manifest.py) 生成的 `manifest.json`。Pull Request 构建使用测试公钥，不发布正式模板。
@@ -142,7 +142,7 @@ CODEX-HELPER-3\n<version>\n<arch>\n<mode>\n<origin>\n<grant>\n<signature>
 
 | 字段 | 编码与约束 |
 | --- | --- |
-| `version`、`arch` | 与模板一致，例如 `1.0.2` 和 `x64`。版本不带 `v`，架构为 `x64` 或 `arm64`。 |
+| `version`、`arch` | 与模板一致，例如 `1.0.3` 和 `x64`。版本不带 `v`，架构为 `x64` 或 `arm64`。 |
 | `mode` | 签名策略。`ed25519` 验证资源签名，`ed25519+authenticode` 额外要求 Windows 验证整个 EXE 的签名。 |
 | `origin` | 规范化的 HTTPS 源。域名小写，省略默认端口 `:443`，可带非默认端口。不含用户信息、路径、末尾斜杠、查询参数或片段。 |
 | `grant` | `v1.<key_id>.<sealed>`。`key_id` 匹配 `[A-Za-z][A-Za-z0-9_-]{0,63}`，`sealed` 为 80 个无填充的 Base64URL 字符。请勿在授权码中放入 API 密钥。 |
@@ -193,7 +193,7 @@ X-Helper-Instance: <instance>
 #### `check` 验证授权并绑定实例
 
 ```json
-{"phase": "check", "client_version": "1.0.2", "arch": "x64"}
+{"phase": "check", "client_version": "1.0.3", "arch": "x64"}
 ```
 
 服务端核对授权的有效期、撤销状态、配置源、版本和架构，并检查关联密钥是否可用。首次成功时原子地绑定 `X-Helper-Instance` 的摘要，后续只接受同一实例，重试不延长有效期。
@@ -213,7 +213,7 @@ X-Helper-Instance: <instance>
 #### `apply` 领取当前配置
 
 ```json
-{"phase": "apply", "client_version": "1.0.2", "arch": "x64"}
+{"phase": "apply", "client_version": "1.0.3", "arch": "x64"}
 ```
 
 桌面端就绪后，服务端须重新校验授权、实例绑定、密钥状态和模型权限，确认推理地址仍与签发时一致，再返回当前生效的配置。以下 `data` 字段均为必填，布尔值为 `false` 时也要返回。
