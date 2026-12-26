@@ -122,10 +122,19 @@ impl Session {
     }
 }
 
-static LAUNCH: Mutex<Option<String>> = Mutex::new(None);
+struct Setup {
+    installed_by_helper: bool,
+    launch: Option<String>,
+}
+
+static SETUP: Mutex<Setup> = Mutex::new(Setup {
+    installed_by_helper: false,
+    launch: None,
+});
+
 fn run(app: AppHandle) -> Result<()> {
-    let mut launch = LAUNCH.try_lock().map_err(|_| "助手正在运行。")?;
-    if launch.is_none() {
+    let mut setup = SETUP.try_lock().map_err(|_| "助手正在运行。")?;
+    if setup.launch.is_none() {
         progress(&app, 0, 5, "正在验证中转站授权并检查密钥状态");
         let bootstrap = secure::bootstrap()?;
         let home = env::var_os("CODEX_HOME")
@@ -171,7 +180,9 @@ fn run(app: AppHandle) -> Result<()> {
             check.server_unix,
         )?;
         progress(&app, 1, 20, "正在检查桌面端版本…");
-        let id = desktop::prepare(&app)?;
+        let (id, newly_installed) = desktop::prepare(&app)?;
+        // A retry after a failed apply request will now detect the app as installed.
+        setup.installed_by_helper |= newly_installed;
         progress(&app, 2, 60, "正在获取本地编程所用的模型和供应商设置…");
         let policy: Policy = match session.request("apply") {
             Err(NEED_CHECK) => {
@@ -183,11 +194,17 @@ fn run(app: AppHandle) -> Result<()> {
         let state = dir.join(secure::hash(home.as_os_str().as_encoded_bytes()));
         fs::create_dir_all(&state).map_err(|_| LOCAL)?;
         progress(&app, 3, 80, "正在验证并保存供应商配置…");
-        config::apply(&home, &state, &session.bootstrap.origin, &policy)?;
-        *launch = Some(id);
+        config::apply(
+            &home,
+            &state,
+            &session.bootstrap.origin,
+            &policy,
+            setup.installed_by_helper,
+        )?;
+        setup.launch = Some(id);
     }
     progress(&app, 4, 90, "正在请求 Windows 启动应用…");
-    desktop::launch(launch.as_ref().unwrap())?;
+    desktop::launch(setup.launch.as_ref().unwrap())?;
     progress(
         &app,
         5,

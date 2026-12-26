@@ -288,16 +288,17 @@ fn install_in_order(
     attempt(second, true)?.ok_or("离线下载和 Microsoft Store 均不可用。请检查网络后重试。")
 }
 
-pub fn prepare(app: &tauri::AppHandle) -> Result<String> {
+pub fn prepare(app: &tauri::AppHandle) -> Result<(String, bool)> {
     const PRIORITY: &str = env!("CODEX_HELPER_INSTALL_PRIORITY");
     if let Some(id) = installed()? {
-        return Ok(id);
+        return Ok((id, false));
     }
     run_log::write(format_args!("桌面端安装优先方式 {PRIORITY}"));
-    install_in_order(PRIORITY, |method, fallback| match method {
+    let id = install_in_order(PRIORITY, |method, fallback| match method {
         Method::Offline => offline(app, fallback),
         Method::Online => online(app, fallback),
-    })
+    })?;
+    Ok((id, true))
 }
 
 pub fn launch(id: &str) -> Result<()> {

@@ -125,7 +125,14 @@ fn permissions(doc: &mut DocumentMut, state: &mut State, enable: bool) -> Result
     Ok(())
 }
 
-fn merge(raw: &str, state: &mut State, c: &Policy, env: &str, origin: &str) -> Result<String> {
+fn merge(
+    raw: &str,
+    state: &mut State,
+    c: &Policy,
+    env: &str,
+    origin: &str,
+    first_install: bool,
+) -> Result<String> {
     if c.wire_api != "responses"
         || !c.url.starts_with("https://")
         || !c.apikey.starts_with("sk-")
@@ -142,6 +149,14 @@ fn merge(raw: &str, state: &mut State, c: &Policy, env: &str, origin: &str) -> R
     }
     let mut doc: DocumentMut = raw.parse().map_err(|_| FORMAT)?;
     permissions(&mut doc, state, c.full_access)?;
+    if first_install {
+        doc.entry("desktop")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or(FORMAT)?
+            .entry("localeOverride")
+            .or_insert(value("zh-CN"));
+    }
     let logical = c.logical_id(origin);
     let providers = doc
         .entry("model_providers")
@@ -364,7 +379,21 @@ fn recover(dir: &Path, path: &Path, reg: &RegKey) -> Result<()> {
     fs::remove_file(marker).map_err(|_| IO)
 }
 
-pub fn apply(home: &Path, dir: &Path, origin: &str, c: &Policy) -> Result<()> {
+fn first_desktop_install(home: &Path, installed_by_helper: bool) -> bool {
+    // A reinstall can retain a previous language (including auto-detect) in desktop state.
+    installed_by_helper
+        && [".codex-global-state.sqlite", ".codex-global-state.json"]
+            .iter()
+            .all(|name| matches!(home.join(name).try_exists(), Ok(false)))
+}
+
+pub fn apply(
+    home: &Path,
+    dir: &Path,
+    origin: &str,
+    c: &Policy,
+    installed_by_helper: bool,
+) -> Result<()> {
     fs::create_dir_all(home).map_err(|_| IO)?;
     let path = home.join("config.toml");
     let (reg, _) = RegKey::predef(HKEY_CURRENT_USER)
@@ -400,7 +429,8 @@ pub fn apply(home: &Path, dir: &Path, origin: &str, c: &Policy) -> Result<()> {
             })
         });
         let raw = before.as_deref().unwrap_or_default();
-        let candidate = merge(raw, &mut state, c, &env, origin)?;
+        let first_install = first_desktop_install(home, installed_by_helper);
+        let candidate = merge(raw, &mut state, c, &env, origin, first_install)?;
         let update = prepare_config(home, before.as_deref(), &candidate)?;
         if update.is_none() && created.is_none() {
             return Ok(());
@@ -563,11 +593,67 @@ mod tests {
     }
 
     #[test]
+    fn only_new_desktop_installs_without_previous_state_get_a_default_locale() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(!first_desktop_install(home.path(), false));
+        assert!(first_desktop_install(home.path(), true));
+        for name in [".codex-global-state.sqlite", ".codex-global-state.json"] {
+            let previous = tempfile::tempdir().unwrap();
+            fs::write(previous.path().join(name), b"").unwrap();
+            assert!(!first_desktop_install(previous.path(), true));
+        }
+    }
+
+    #[test]
+    fn first_install_defaults_to_simplified_chinese_and_preserves_other_settings() {
+        for raw in [
+            "",
+            "[desktop]\nconversationDetailMode = 'full'\n",
+            "desktop.conversationDetailMode = 'full'\n",
+            "desktop = { conversationDetailMode = 'full' }\n",
+        ] {
+            let mut state = State::default();
+            let c = policy();
+            let first = merge(raw, &mut state, &c, "KEY", SITE, true).unwrap();
+            let doc: DocumentMut = first.parse().unwrap();
+            assert_eq!(doc["desktop"]["localeOverride"].as_str(), Some("zh-CN"));
+            if !raw.is_empty() {
+                assert_eq!(
+                    doc["desktop"]["conversationDetailMode"].as_str(),
+                    Some("full")
+                );
+            }
+            assert_eq!(
+                merge(&first, &mut state, &c, "KEY", SITE, true).unwrap(),
+                first
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_explicit_language_and_leaves_existing_installs_on_auto_detect() {
+        let c = policy();
+        for raw in [
+            "[desktop]\nlocaleOverride = 'en-US' # user setting\n",
+            "desktop = { localeOverride = 'zh-TW' }\n",
+            "desktop.localeOverride = ''\n",
+        ] {
+            let result = merge(raw, &mut State::default(), &c, "KEY", SITE, true).unwrap();
+            assert!(result.contains(raw));
+            assert!(!result.contains("zh-CN"));
+        }
+        for raw in ["", "[desktop]\nconversationDetailMode = 'full'\n"] {
+            let result = merge(raw, &mut State::default(), &c, "KEY", SITE, false).unwrap();
+            assert!(!result.contains("localeOverride"));
+        }
+    }
+
+    #[test]
     fn preserves_edits_and_is_idempotent() {
         let raw = "# hello\nmodel = 'before' # comment\n[model_providers.custom]\nname='local'\n";
         let mut state = State::default();
         let mut c = policy();
-        let first = merge(raw, &mut state, &c, "TEST_KEY", SITE).unwrap();
+        let first = merge(raw, &mut state, &c, "TEST_KEY", SITE, false).unwrap();
         assert!(
             first.contains("custom_2")
                 && first.contains("name='local'")
@@ -575,31 +661,32 @@ mod tests {
                 && !first.contains("sk-test")
         );
         assert_eq!(
-            merge(&first, &mut state, &c, "TEST_KEY", SITE).unwrap(),
+            merge(&first, &mut state, &c, "TEST_KEY", SITE, false).unwrap(),
             first
         );
         c.remote_compaction = false;
-        let changed = merge(&first, &mut state, &c, "TEST_KEY", SITE).unwrap();
+        let changed = merge(&first, &mut state, &c, "TEST_KEY", SITE, false).unwrap();
         assert!(changed.contains("unsupported") && !changed.contains("custom_3"));
         let edited = changed.replace("OpenAI", "edited");
         assert!(
-            merge(&edited, &mut state, &c, "NEW_KEY", SITE)
+            merge(&edited, &mut state, &c, "NEW_KEY", SITE, false)
                 .unwrap()
                 .contains("custom_3")
         );
-        assert!(merge("[bad", &mut state, &c, "TEST_KEY", SITE).is_err());
+        assert!(merge("[bad", &mut state, &c, "TEST_KEY", SITE, false).is_err());
     }
     #[test]
     fn same_provider_on_different_config_origins_keeps_separate_credentials() {
         let mut state = State::default();
         let c = policy();
-        let first = merge("", &mut state, &c, "FIRST", SITE).unwrap();
+        let first = merge("", &mut state, &c, "FIRST", SITE, false).unwrap();
         let second = merge(
             &first,
             &mut state,
             &c,
             "SECOND",
             "https://other.example.org",
+            false,
         )
         .unwrap();
         let doc: DocumentMut = second.parse().unwrap();
@@ -646,10 +733,18 @@ mod tests {
         let mut c = policy();
         c.full_access = true;
         let mut state = State::default();
-        let first = merge("sandbox_mode='read-only'\n", &mut state, &c, "KEY", SITE).unwrap();
+        let first = merge(
+            "sandbox_mode='read-only'\n",
+            &mut state,
+            &c,
+            "KEY",
+            SITE,
+            false,
+        )
+        .unwrap();
         assert!(first.contains("danger-full-access") && !first.contains("default_permissions"));
         c.full_access = false;
-        let second = merge(&first, &mut state, &c, "KEY", SITE).unwrap();
+        let second = merge(&first, &mut state, &c, "KEY", SITE, false).unwrap();
         assert!(second.contains("read-only") && !second.contains("approval_policy"));
     }
 }
