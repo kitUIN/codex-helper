@@ -22,12 +22,12 @@ const EXPIRED: &str = "授权已过期，请重新下载助手。";
 const NEED_CHECK: &str = "请重新验证授权。";
 const LOCAL: &str = "无法访问当前用户的本机数据目录。";
 #[derive(Serialize, Clone)]
-struct Progress {
+struct Progress<'a> {
     step: u8,
     percent: u8,
-    detail: &'static str,
+    detail: &'a str,
 }
-fn progress(app: &AppHandle, step: u8, percent: u8, detail: &'static str) {
+fn progress(app: &AppHandle, step: u8, percent: u8, detail: &str) {
     run_log::write(format_args!("[{percent}%] {detail}"));
     let _ = app.emit(
         "progress",

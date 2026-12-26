@@ -7,10 +7,38 @@ const titles = ['ChatGPT 配置助手', '正在准备 ChatGPT 桌面端', '正�
 let last = initial
 let running = false
 let listening = false
+let timer
+let lastUpdate
+
+function showInstallTime(active) {
+  el('detail').hidden = true
+  if (!active) {
+    clearInterval(timer)
+    timer = undefined
+    el('elapsed').hidden = true
+    return
+  }
+  lastUpdate = performance.now()
+  if (timer !== undefined) return
+  const start = performance.now()
+  const tick = () => {
+    const seconds = Math.floor((performance.now() - start) / 1000)
+    const time = [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
+    el('elapsed').textContent = ' · 安装已用时 ' + time
+    if (last.percent < 43 && el('detail').hidden && performance.now() - lastUpdate >= 30000) {
+      el('detail').textContent = '商店暂未返回新进度，可在 Microsoft Store 的下载队列中查看。'
+      el('detail').hidden = false
+    }
+  }
+  tick()
+  el('elapsed').hidden = false
+  timer = setInterval(tick, 1000)
+}
 
 function progress(payload) {
   if (!running) return
   last = payload
+  showInstallTime(payload.step === 1 && payload.percent >= 30)
   el('title').textContent = titles[payload.step]
   el('message').textContent = payload.detail
   el('progress').value = payload.percent
@@ -31,6 +59,7 @@ async function run() {
     await invoke('setup')
   } catch (error) {
     running = false
+    showInstallTime(false)
     const launch = last.step === 4
     el('title').textContent = launch ? 'ChatGPT 启动失败' : 'ChatGPT 配置未完成'
     el('message').textContent = error?.message || '配置中断，请重试。'

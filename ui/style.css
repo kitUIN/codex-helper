@@ -28,6 +28,7 @@ h1 { margin: 0 0 8px; font: 600 20px/28px "Segoe UI Variable Display","Segoe UI"
 p { margin: 0; overflow-wrap: anywhere }
 #detail { margin-top: 8px; font-size: 13px; opacity: .8 }
 #overall { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 0 24px 24px; font-size: 13px }
+#elapsed { font-variant-numeric: tabular-nums; opacity: .8 }
 #percent { justify-self: end; font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 600 }
 progress { grid-column: 1 / -1; width: 100%; height: 6px; appearance: none; overflow: hidden; border-radius: 3px }
 progress::-webkit-progress-bar { background: var(--line) }
