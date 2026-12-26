@@ -3,13 +3,27 @@ use crate::{
     secure::{hash, protect, random},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io::Write, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    os::windows::fs::MetadataExt,
+    path::Path,
+};
+use tempfile::NamedTempFile;
 use toml_edit::{DocumentMut, Item, Table, value};
-use windows_sys::{Win32::UI::WindowsAndMessaging::*, w};
+use windows_sys::{
+    Win32::{
+        Foundation::SYSTEMTIME, Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
+        System::SystemInformation::GetLocalTime, UI::WindowsAndMessaging::*,
+    },
+    w,
+};
 use winreg::{RegKey, enums::*};
 use zeroize::Zeroize;
 
 const IO: &str = "无法安全写入配置，请检查目录权限和磁盘空间。";
+const BACKUP: &str = "无法备份 config.toml，已停止写入。请检查 backups 目录权限和磁盘空间。";
 const CONFLICT: &str = "配置已被其他程序修改，请在编辑完成后重试。";
 const FORMAT: &str = "配置内容不兼容，请检查 config.toml 和权限配置。";
 const CREDENTIAL_PREFIX: &str = "CODEX_HELPER_API_KEY_";
@@ -200,13 +214,68 @@ fn merge(raw: &str, state: &mut State, c: &Policy, env: &str, origin: &str) -> R
     Ok(out)
 }
 
+fn stage(dir: &Path, prefix: &str, data: &[u8]) -> io::Result<NamedTempFile> {
+    let mut tmp = tempfile::Builder::new().prefix(prefix).tempfile_in(dir)?;
+    tmp.write_all(data)?;
+    tmp.as_file().sync_all()?;
+    Ok(tmp)
+}
+
 pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
-    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or(IO)?).map_err(|_| IO)?;
-    tmp.write_all(data).map_err(|_| IO)?;
-    tmp.as_file().sync_all().map_err(|_| IO)?;
+    let tmp = stage(path.parent().ok_or(IO)?, ".tmp", data).map_err(|_| IO)?;
     tmp.persist(path).map_err(|_| IO)?;
     Ok(())
 }
+
+fn backup_config(home: &Path, original: &str) -> io::Result<()> {
+    let dir = home.join("backups");
+    fs::create_dir_all(&dir)?;
+    let meta = fs::symlink_metadata(&dir)?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut t = SYSTEMTIME::default();
+    unsafe { GetLocalTime(&mut t) };
+    let prefix = format!(
+        "config.toml.{:04}{:02}{:02}-{:02}{:02}{:02}.",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    );
+    // Only publish the .bak file once the exact pre-merge bytes have been flushed.
+    let tmp = stage(&dir, &prefix, original.as_bytes())?;
+    let path = tmp.path().with_added_extension("bak");
+    tmp.persist_noclobber(path)?;
+    Ok(())
+}
+
+fn prepare_config(home: &Path, before: Option<&str>, after: &str) -> Result<Option<NamedTempFile>> {
+    if before == Some(after) {
+        return Ok(None);
+    }
+    if let Some(original) = before {
+        backup_config(home, original).map_err(|_| BACKUP)?;
+    }
+    stage(home, ".tmp", after.as_bytes())
+        .map(Some)
+        .map_err(|_| IO)
+}
+
+fn commit_config(path: &Path, before: Option<&str>, tmp: NamedTempFile) -> Result<()> {
+    if read(path)?.as_deref() != before {
+        return Err(CONFLICT);
+    }
+    if before.is_some() {
+        tmp.persist(path).map_err(|_| IO)?;
+    } else {
+        // A file created by another program needs its own merge and backup.
+        tmp.persist_noclobber(path)
+            .map_err(|e| match e.error.kind() {
+                io::ErrorKind::AlreadyExists => CONFLICT,
+                _ => IO,
+            })?;
+    }
+    Ok(())
+}
+
 fn save<T: Serialize>(file: &Path, data: &T) -> Result<()> {
     let mut plain = serde_json::to_vec(data).map_err(|_| IO)?;
     let encrypted = protect(&plain, true);
@@ -216,10 +285,13 @@ fn save<T: Serialize>(file: &Path, data: &T) -> Result<()> {
 fn load<T: serde::de::DeserializeOwned>(file: &Path) -> Result<T> {
     serde_json::from_slice(&protect(&fs::read(file).map_err(|_| IO)?, false)?).map_err(|_| IO)
 }
-fn read(path: &Path) -> Result<String> {
+fn read(path: &Path) -> Result<Option<String>> {
+    if path.is_symlink() {
+        return Err("配置文件是符号链接，请手动确认路径。");
+    }
     match fs::read_to_string(path) {
-        Ok(s) => Ok(s),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(IO),
     }
 }
@@ -274,7 +346,7 @@ fn recover(dir: &Path, path: &Path, reg: &RegKey) -> Result<()> {
         return Ok(());
     }
     let j: Journal = load(&marker)?;
-    let actual = read(path)?;
+    let actual = read(path)?.unwrap_or_default();
     if hash(actual.as_bytes()) == j.after {
         save(&dir.join("state"), &j.state)?;
         atomic(&dir.join("backup"), &fs::read(&marker).map_err(|_| IO)?)?;
@@ -295,9 +367,6 @@ fn recover(dir: &Path, path: &Path, reg: &RegKey) -> Result<()> {
 pub fn apply(home: &Path, dir: &Path, origin: &str, c: &Policy) -> Result<()> {
     fs::create_dir_all(home).map_err(|_| IO)?;
     let path = home.join("config.toml");
-    if path.is_symlink() {
-        return Err("配置文件是符号链接，请手动确认路径。");
-    }
     let (reg, _) = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey("Environment")
         .map_err(|_| IO)?;
@@ -330,12 +399,14 @@ pub fn apply(home: &Path, dir: &Path, origin: &str, c: &Policy) -> Result<()> {
                 value,
             })
         });
-        let candidate = merge(&before, &mut state, c, &env, origin)?;
-        if before == candidate && created.is_none() {
+        let raw = before.as_deref().unwrap_or_default();
+        let candidate = merge(raw, &mut state, c, &env, origin)?;
+        let update = prepare_config(home, before.as_deref(), &candidate)?;
+        if update.is_none() && created.is_none() {
             return Ok(());
         }
         let journal = Journal {
-            before: before.clone(),
+            before: raw.to_owned(),
             after: hash(candidate.as_bytes()),
             previous_state: if dir.join("state").try_exists().map_err(|_| IO)? {
                 Some(fs::read(dir.join("state")).map_err(|_| IO)?)
@@ -356,11 +427,10 @@ pub fn apply(home: &Path, dir: &Path, origin: &str, c: &Policy) -> Result<()> {
                 }
                 broadcast();
             }
-            if read(&path)? != before {
-                return Err(CONFLICT);
+            if let Some(tmp) = update {
+                commit_config(&path, before.as_deref(), tmp)?;
             }
-            atomic(&path, candidate.as_bytes())?;
-            if read(&path)? != candidate {
+            if read(&path)?.as_deref() != Some(candidate.as_str()) {
                 return Err(CONFLICT);
             }
             Ok(())
@@ -390,6 +460,108 @@ mod tests {
             full_access: false,
         }
     }
+
+    fn backups(home: &Path) -> Vec<Vec<u8>> {
+        fs::read_dir(home.join("backups"))
+            .unwrap()
+            .map(|entry| {
+                let file = entry.unwrap();
+                let name = file.file_name().into_string().unwrap();
+                assert!(name.starts_with("config.toml.") && name.ends_with(".bak"));
+                fs::read(file.path()).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn keeps_exact_backups_before_each_replacement() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        let original = "# 我的配置\r\nmodel = 'before'  # keep\r\n";
+        fs::write(&path, original).unwrap();
+        let mut expected = Vec::new();
+        for next in ["model = 'second'", "model = 'third'"] {
+            let before = read(&path).unwrap();
+            let staged = prepare_config(home.path(), before.as_deref(), next)
+                .unwrap()
+                .unwrap();
+            assert_eq!(read(&path).unwrap(), before);
+            expected.push(before.as_ref().unwrap().as_bytes().to_vec());
+            let copies = backups(home.path());
+            assert_eq!(copies.len(), expected.len());
+            assert!(expected.iter().all(|v| copies.contains(v)));
+            commit_config(&path, before.as_deref(), staged).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), next);
+        }
+    }
+
+    #[test]
+    fn skips_new_and_unchanged_configs_but_backs_up_empty_files() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        let before = read(&path).unwrap();
+        let first = prepare_config(home.path(), before.as_deref(), "model = 'a'")
+            .unwrap()
+            .unwrap();
+        commit_config(&path, before.as_deref(), first).unwrap();
+        let before = read(&path).unwrap();
+        assert!(
+            prepare_config(home.path(), before.as_deref(), "model = 'a'")
+                .unwrap()
+                .is_none()
+        );
+        assert!(!home.path().join("backups").exists());
+
+        fs::write(&path, "").unwrap();
+        let before = read(&path).unwrap();
+        let update = prepare_config(home.path(), before.as_deref(), "model = 'b'")
+            .unwrap()
+            .unwrap();
+        assert_eq!(backups(home.path()), vec![Vec::<u8>::new()]);
+        commit_config(&path, before.as_deref(), update).unwrap();
+    }
+
+    #[test]
+    fn backup_failure_leaves_original_untouched() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        fs::write(&path, "model = 'before'").unwrap();
+        fs::write(home.path().join("backups"), "occupied").unwrap();
+        let before = read(&path).unwrap();
+        assert_eq!(
+            prepare_config(home.path(), before.as_deref(), "model = 'after'").unwrap_err(),
+            BACKUP
+        );
+        assert_eq!(read(&path).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(home.path().join("backups")).unwrap(),
+            "occupied"
+        );
+    }
+
+    #[test]
+    fn concurrent_creation_or_edit_requires_a_fresh_backup() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        let create = prepare_config(home.path(), None, "model = 'a'")
+            .unwrap()
+            .unwrap();
+        fs::write(&path, "").unwrap();
+        assert_eq!(commit_config(&path, None, create), Err(CONFLICT));
+        let update = prepare_config(home.path(), Some(""), "model = 'b'")
+            .unwrap()
+            .unwrap();
+        fs::write(&path, "# concurrent edit").unwrap();
+        assert_eq!(commit_config(&path, Some(""), update), Err(CONFLICT));
+        let before = read(&path).unwrap();
+        assert_eq!(before.as_deref(), Some("# concurrent edit"));
+        let retry = prepare_config(home.path(), before.as_deref(), "model = 'c'")
+            .unwrap()
+            .unwrap();
+        assert!(backups(home.path()).contains(&b"# concurrent edit".to_vec()));
+        commit_config(&path, before.as_deref(), retry).unwrap();
+    }
+
     #[test]
     fn preserves_edits_and_is_idempotent() {
         let raw = "# hello\nmodel = 'before' # comment\n[model_providers.custom]\nname='local'\n";
@@ -459,7 +631,7 @@ mod tests {
         save(&dir.join("pending"), &entry).unwrap();
         atomic(&path, b"# concurrent").unwrap();
         recover(dir, &path, &reg).unwrap();
-        assert_eq!(read(&path).unwrap(), "# concurrent");
+        assert_eq!(read(&path).unwrap().as_deref(), Some("# concurrent"));
         assert!(!dir.join("state").exists());
         save(&dir.join("pending"), &entry).unwrap();
         atomic(&path, b"# updated").unwrap();

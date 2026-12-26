@@ -12,7 +12,7 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 | 2. 验证授权 | 双击 EXE。助手先在本机验签，再向配置服务发送 `check`，将短期授权绑定到本机实例。验证失败时停止，不安装桌面端，也不改写编程配置。 |
 | 3. 准备桌面端 | 检查应用身份、版本和启动入口。已安装且符合要求时直接继续。未安装时优先通过 Microsoft Store 安装。 |
 | 4. 获取配置 | 桌面端就绪后，助手发送 `apply`。服务端再次验权，通过后才返回 API 密钥、推理地址、供应商、模型和权限设置。 |
-| 5. 保存配置 | 助手将密钥写入当前 Windows 用户的环境变量，在 `config.toml` 中引用变量名，并更新默认供应商、模型和推理强度。 |
+| 5. 备份并保存配置 | 如需修改已有的 `config.toml`，助手会先备份原文件。随后将密钥写入用户环境变量，在配置中引用变量名，并更新默认供应商、模型和推理强度。 |
 | 6. 启动并退出 | Windows 接受启动请求后，进度达到 100%，助手自动退出。若桌面端已在运行，请退出后重新打开以加载配置。 |
 
 **请勿转发专属 EXE。** 文件包含短期授权码，不含 API 密钥或签名私钥。授权到期后需重新下载，已经领取的 API 密钥仍按自身的有效期和撤销规则生效。
@@ -26,6 +26,16 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 - **中断恢复**　若保存时意外中断，助手下次写入前会检查上次的写入结果。实例凭据和恢复记录由 Windows DPAPI 保护，保存在 `%LOCALAPPDATA%\CodexHelper`。
 - **更新配置**　助手退出后不在后台同步。授权有效时，可在同一 Windows 用户下再次运行原文件，获取服务端当前的配置。
 
+### 配置备份与还原
+
+每次修改已有的 `config.toml` 前，助手都会将原文件完整保存到同目录的 `backups` 子目录。**备份失败会停止本次写入，保留原配置。** 首次创建文件或配置内容没有变化时，不生成备份。
+
+- **备份位置**　默认是 `%USERPROFILE%\.codex\backups`。如果设置了 `CODEX_HOME`，则使用 `%CODEX_HOME%\backups`。助手会自动创建该目录。请勿将它设为符号链接或目录联接。
+- **文件名称**　例如 `config.toml.20261226-143015.aB3dE6.bak`，其中 `20261226-143015` 为本地日期和时间，随机后缀用于区分同一秒内的多次备份。助手不会覆盖历史备份。
+- **手动还原**　退出 ChatGPT 桌面端和正在使用该配置的 Codex 进程。先将现有 `config.toml` 改名留存，再把所选备份复制到上一级配置目录，将副本改名为 `config.toml`，最后重新启动应用。
+
+备份是原配置的明文副本，可能含有敏感信息，请勿转发。还原文件不会恢复 Windows 环境变量。如果原配置通过 `env_key` 引用密钥，请确认对应变量仍然可用。
+
 ### 失败后如何处理
 
 | 情况 | 操作 |
@@ -37,6 +47,8 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 
 ## 2. 通用对接指南
 
+首次接入请先 **Fork 本仓库，在自己的 Fork 中配置公钥，再推送版本标签触发构建**。助手会把公钥编入 EXE，下载服务须使用对应的私钥签发授权。
+
 接入方可以用任意后端语言实现下载和配置接口，两个接口可以部署在同一服务中。
 
 | 服务 | 职责 | 接口约定 |
@@ -46,16 +58,33 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 
 `origin` 是助手请求配置的 HTTPS 源，例如 `https://config.example.com`。`url` 是桌面端访问推理 API 的基础地址，例如 `https://api.example.com/v1`。两者可以使用不同域名。
 
-### 构建与校验模板
+### Fork 仓库并配置构建变量
 
-在 Windows 上安装 Rust MSVC 工具链、Visual Studio C++ 桌面开发工具和 Windows SDK 后，运行 `cargo test --locked` 执行单元测试。测试无需生产密钥。
+1. **创建 Fork。** 在 GitHub 仓库页面点击 [Fork](https://docs.github.com/en/pull-requests/how-tos/work-with-forks/fork-a-repo)，选择自己的账号或组织，点击 **Create fork**。打开新仓库的 **Actions** 页面，如有提示，先启用工作流。
+2. **准备密钥对。** 使用标准 Ed25519 库生成密钥对，将 32 字节原始公钥编码为标准 Base64。私钥只保存在签发端，切勿上传到 GitHub。
+3. **设置仓库变量。** 在自己的 Fork 中依次打开 **Settings → Secrets and variables → Actions → Variables → New repository variable**。将 **Name** 设为 `CODEX_HELPER_PUBLIC_KEY`，**Value** 填入上一步的 Base64 公钥，点击 **Add variable**。[发布工作流](.github/workflows/release.yml) 从 `vars.CODEX_HELPER_PUBLIC_KEY` 读取该[仓库变量](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables#creating-configuration-variables-for-a-repository)，并将它传给同名构建环境变量。
 
-1. **准备签名密钥。** 使用标准 Ed25519 库生成密钥对，私钥仅保存在签发端。将 32 字节原始公钥编码为标准 Base64，设置为本仓库的 GitHub Actions 变量或本地构建环境变量 `CODEX_HELPER_PUBLIC_KEY`。
-2. **发布空白模板。** 推送与 `Cargo.toml` 版本匹配的 `vX.Y.Z` 标签。[发布工作流](.github/workflows/release.yml) 构建 `ChatGPTHelper-x64.exe` 和 `ChatGPTHelper-arm64.exe`，并用[清单脚本](scripts/manifest.py) 生成 `manifest.json`。同一签名方的多个站点可以共用模板。更换签名密钥对时需重新构建模板并更新清单摘要。
-3. **校验清单。** 从可信构建任务的摘要中取得并固定 `CODEX_HELPER_MANIFEST_SHA256`，用它校验清单原始字节。确认 `version` 与目标版本一致，`ed25519_public_key` 与签发端公钥一致，且 `resource_version = 3`、`resource_id = 501`、`capacity = 4096`。
-4. **校验模板。** 按 `assets[arch]` 核对文件名、大小、SHA-256 和 PE 架构。确认 `offset` 指向 PE 资源 `RT_RCDATA`（类型 10，ID 501）的起始字节，且整个资源位于文件内。偏移量从文件开头计算，随版本和架构变化。
+### 推送版本标签触发构建
+
+**保存变量不会自动触发构建。** 克隆自己的 Fork，确认 `origin` 指向该仓库。在要发布的提交上创建并推送新标签，标签必须是 `v` 加上 `Cargo.toml` 中的版本号。例如，版本为 `1.0.0` 且该标签尚未使用时，运行以下命令。
+
+```sh
+git tag v1.0.0
+git push origin refs/tags/v1.0.0
+```
+
+在 Fork 的 **Actions → Windows templates** 查看构建进度。成功后，从该仓库的 **Releases** 下载同一版本的 `ChatGPTHelper-x64.exe`、`ChatGPTHelper-arm64.exe` 和 [清单脚本](scripts/manifest.py) 生成的 `manifest.json`。Pull Request 构建使用测试公钥，不发布正式模板。
+
+同一签名方的多个站点可以共用模板。更换密钥对时，请更新仓库变量，递增版本号并同步更新 `Cargo.lock`，提交后推送对应的新标签，再更新签发端的清单摘要。
+
+### 校验模板
+
+1. **校验清单。** 从上述标签构建的运行摘要中取得并固定 `CODEX_HELPER_MANIFEST_SHA256`，用它校验清单原始字节。确认 `version` 与目标版本一致，`ed25519_public_key` 与签发端公钥一致，且 `resource_version = 3`、`resource_id = 501`、`capacity = 4096`。
+2. **校验模板。** 按 `assets[arch]` 核对文件名、大小、SHA-256 和 PE 架构。确认 `offset` 指向 PE 资源 `RT_RCDATA`（类型 10，ID 501）的起始字节，且整个资源位于文件内。偏移量从文件开头计算，随版本和架构变化。
 
 将两个架构的模板和 `manifest.json` 放在 `dist/` 下，在仓库根目录用 PowerShell 运行 [`./scripts/test-resource.ps1`](scripts/test-resource.ps1)，验证资源格式、模板完整性和签名策略。
+
+如需本地测试，在 Windows 上安装 Rust MSVC 工具链、Visual Studio C++ 桌面开发工具和 Windows SDK 后，运行 `cargo test --locked`。单元测试无需生产密钥。
 
 ### 签发短期授权并写入 EXE
 
