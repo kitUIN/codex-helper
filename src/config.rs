@@ -35,11 +35,18 @@ pub struct Policy {
     provider_id: String,
     provider_name: String,
     wire_api: String,
+    #[serde(default = "default_supports_websockets")]
+    supports_websockets: bool,
     model: String,
     reasoning_effort: String,
     remote_compaction: bool,
     full_access: bool,
 }
+
+fn default_supports_websockets() -> bool {
+    true
+}
+
 impl Drop for Policy {
     fn drop(&mut self) {
         self.apikey.zeroize()
@@ -189,6 +196,7 @@ fn merge(
     table["name"] = value(&c.provider_name);
     table["base_url"] = value(&c.url);
     table["wire_api"] = value("responses");
+    table["supports_websockets"] = value(c.supports_websockets);
     table["env_key"] = value(env);
     let mut caps = Table::new();
     caps["remote_compaction"] = value(if c.remote_compaction {
@@ -220,7 +228,10 @@ fn merge(
         return Err(FORMAT);
     }
     let p = &checked["model_providers"][&id];
-    if p["env_key"].as_str() != Some(env) || p["base_url"].as_str() != Some(&c.url) {
+    if p["env_key"].as_str() != Some(env)
+        || p["base_url"].as_str() != Some(&c.url)
+        || p["supports_websockets"].as_bool() != Some(c.supports_websockets)
+    {
         return Err(FORMAT);
     }
     state.providers.insert(
@@ -494,17 +505,41 @@ pub fn apply(
 mod tests {
     use super::*;
     const SITE: &str = "https://config.example.org";
+    fn policy_json() -> serde_json::Value {
+        serde_json::json!({
+            "apikey": "sk-test",
+            "url": "https://example.invalid/v1",
+            "provider_id": "custom",
+            "provider_name": "OpenAI",
+            "wire_api": "responses",
+            "model": "demo",
+            "reasoning_effort": "high",
+            "remote_compaction": true,
+            "full_access": false,
+        })
+    }
+
     fn policy() -> Policy {
-        Policy {
-            apikey: "sk-test".into(),
-            url: "https://example.invalid/v1".into(),
-            provider_id: "custom".into(),
-            provider_name: "OpenAI".into(),
-            wire_api: "responses".into(),
-            model: "demo".into(),
-            reasoning_effort: "high".into(),
-            remote_compaction: true,
-            full_access: false,
+        serde_json::from_value(policy_json()).unwrap()
+    }
+
+    #[test]
+    fn websockets_default_on_and_update_the_managed_provider() {
+        let mut state = State::default();
+        let mut raw = String::new();
+        for setting in [None, Some(false), Some(true)] {
+            let mut data = policy_json();
+            if let Some(enabled) = setting {
+                data["supports_websockets"] = enabled.into();
+            }
+            let c = serde_json::from_value(data).unwrap();
+            (raw, _) = merge(&raw, &mut state, &c, "KEY", SITE, false).unwrap();
+            let doc: DocumentMut = raw.parse().unwrap();
+            assert_eq!(doc["model_provider"].as_str(), Some("custom"));
+            assert_eq!(
+                doc["model_providers"]["custom"]["supports_websockets"].as_bool(),
+                Some(setting.unwrap_or(true))
+            );
         }
     }
 
