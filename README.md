@@ -232,7 +232,7 @@ X-Helper-Instance: <instance>
     "provider_id": "custom",
     "provider_name": "Example",
     "wire_api": "responses",
-    "supports_websockets": true,
+    "supports_websockets": false,
     "model": "gpt-6.3-astra",
     "reasoning_effort": "high",
     "remote_compaction": false,
@@ -247,7 +247,7 @@ X-Helper-Instance: <instance>
 | `apikey` | 可直接使用的完整密钥，含一个 `sk-` 前缀，不含回车、换行或空字节。 |
 | `provider_id`、`provider_name` | 供应商标识和显示名称。标识非空，只含 ASCII 字母、数字、下划线或连字符。 |
 | `wire_api` | 固定为 `"responses"`。 |
-| `supports_websockets` | 是否允许客户端通过 WebSocket 连接网关。省略时默认开启，传 `false` 可关闭。助手将该值写入 `config.toml` 的对应供应商配置。 |
+| `supports_websockets` | 是否允许客户端通过 WebSocket 连接网关。省略时默认关闭，传 `true` 可开启。助手将该值写入 `config.toml` 的对应供应商配置。 |
 | `model`、`reasoning_effort` | 模型标识及其支持的推理强度，例如 `"high"`。 |
 | `remote_compaction` | 是否启用远程压缩。为 `true` 时，`provider_name` 必须为 `"OpenAI"`。 |
 | `full_access` | 是否启用完全访问并关闭操作审批。仅在用户明确授权且服务端允许时返回 `true`。 |

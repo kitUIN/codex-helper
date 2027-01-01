@@ -35,16 +35,12 @@ pub struct Policy {
     provider_id: String,
     provider_name: String,
     wire_api: String,
-    #[serde(default = "default_supports_websockets")]
+    #[serde(default)]
     supports_websockets: bool,
     model: String,
     reasoning_effort: String,
     remote_compaction: bool,
     full_access: bool,
-}
-
-fn default_supports_websockets() -> bool {
-    true
 }
 
 impl Drop for Policy {
@@ -524,10 +520,10 @@ mod tests {
     }
 
     #[test]
-    fn websockets_default_on_and_update_the_managed_provider() {
+    fn websockets_default_off_and_update_the_managed_provider() {
         let mut state = State::default();
         let mut raw = String::new();
-        for setting in [None, Some(false), Some(true)] {
+        for setting in [None, Some(true), Some(false)] {
             let mut data = policy_json();
             if let Some(enabled) = setting {
                 data["supports_websockets"] = enabled.into();
@@ -538,7 +534,7 @@ mod tests {
             assert_eq!(doc["model_provider"].as_str(), Some("custom"));
             assert_eq!(
                 doc["model_providers"]["custom"]["supports_websockets"].as_bool(),
-                Some(setting.unwrap_or(true))
+                Some(setting.unwrap_or(false))
             );
         }
     }
