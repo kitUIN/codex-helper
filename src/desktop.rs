@@ -1,5 +1,7 @@
 pub(crate) mod backup;
+pub(crate) mod locale;
 mod process;
+pub(crate) mod shortcut;
 mod store;
 
 use crate::{Result, progress, run_log};
@@ -8,7 +10,7 @@ use std::{
 };
 use windows::{
     Win32::{System::Com::*, UI::Shell::*},
-    core::{HSTRING, PCWSTR},
+    core::{HSTRING, PCWSTR, w},
 };
 
 const ERROR: &str = "未能确认 ChatGPT 包身份、版本或启动入口，请检查商店安装和系统策略。";
@@ -301,23 +303,35 @@ pub fn prepare(app: &tauri::AppHandle) -> Result<(String, bool)> {
     Ok((id, true))
 }
 
-pub fn launch(id: &str) -> Result<()> {
-    let err = "配置已保存。桌面端启动失败，请重试启动。";
+fn with_com<T, E: From<windows::core::Error>>(
+    f: impl FnOnce() -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
     unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED)
-            .ok()
-            .map_err(|_| err)?;
-        let result = (|| {
-            let mgr: IApplicationActivationManager =
-                CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
-            mgr.ActivateApplication(&HSTRING::from(id), PCWSTR::null(), AO_NONE)
-        })();
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let result = f();
         CoUninitialize();
-        result.map(|_| ()).map_err(|error| {
-            run_log::write(format_args!("激活失败 HRESULT {:#010x}", error.code().0));
-            err
-        })
+        result
     }
+}
+
+pub fn launch(id: &str, simplified_chinese: bool) -> Result<()> {
+    // Match Electron's startup locale to the saved preference. Keep the
+    // shortcut language-neutral so later changes in Settings are respected.
+    let args = if simplified_chinese {
+        w!("--lang=zh-CN")
+    } else {
+        PCWSTR::null()
+    };
+    with_com(|| unsafe {
+        let mgr: IApplicationActivationManager =
+            CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
+        mgr.ActivateApplication(&HSTRING::from(id), args, AO_NONE)
+    })
+    .map(|_| ())
+    .map_err(|error| {
+        run_log::write(format_args!("激活失败 HRESULT {:#010x}", error.code().0));
+        "配置已保存。桌面端启动失败，请重试启动。"
+    })
 }
 #[cfg(test)]
 mod tests {

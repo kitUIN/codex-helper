@@ -124,7 +124,20 @@ impl Session {
 
 struct Setup {
     installed_by_helper: bool,
-    launch: Option<String>,
+    launch: Option<Launch>,
+}
+
+struct Launch {
+    id: String,
+    simplified_chinese: bool,
+    language_cached: bool,
+    shortcut_ready: bool,
+}
+
+#[derive(Serialize)]
+enum Outcome {
+    LanguageOffline,
+    Launched,
 }
 
 static SETUP: Mutex<Setup> = Mutex::new(Setup {
@@ -132,7 +145,7 @@ static SETUP: Mutex<Setup> = Mutex::new(Setup {
     launch: None,
 });
 
-fn run(app: AppHandle) -> Result<()> {
+fn run(app: AppHandle, skip_language_check: bool) -> Result<Outcome> {
     let mut setup = SETUP.try_lock().map_err(|_| "助手正在运行。")?;
     if setup.launch.is_none() {
         progress(&app, 0, 5, "正在验证中转站授权并检查密钥状态");
@@ -194,30 +207,57 @@ fn run(app: AppHandle) -> Result<()> {
         let state = dir.join(secure::hash(home.as_os_str().as_encoded_bytes()));
         fs::create_dir_all(&state).map_err(|_| LOCAL)?;
         progress(&app, 3, 80, "正在验证并保存供应商配置…");
-        config::apply(
+        let settings = config::apply(
             &home,
             &state,
             &session.bootstrap.origin,
             &policy,
             setup.installed_by_helper,
         )?;
-        setup.launch = Some(id);
+        let language_cached =
+            settings.first_install && settings.simplified_chinese && desktop::locale::prepare();
+        progress(&app, 4, 86, "正在检查桌面快捷方式…");
+        let shortcut_ready = desktop::shortcut::ensure(&app, &id);
+        setup.launch = Some(Launch {
+            id,
+            simplified_chinese: settings.simplified_chinese,
+            language_cached,
+            shortcut_ready,
+        });
     }
-    progress(&app, 4, 90, "正在请求 Windows 启动应用…");
-    desktop::launch(setup.launch.as_ref().unwrap())?;
+    let launch = setup.launch.as_ref().unwrap();
+    if launch.simplified_chinese && !launch.language_cached && !skip_language_check {
+        progress(&app, 4, 90, "已设置简体中文，正在检查桌面端语言服务连接…");
+        if !desktop::locale::service_reachable() {
+            return Ok(Outcome::LanguageOffline);
+        }
+    }
+    progress(&app, 4, 95, "正在请求 Windows 启动应用…");
+    desktop::launch(&launch.id, launch.simplified_chinese)?;
     progress(
         &app,
         5,
         100,
-        "已发送启动请求。若桌面端已在运行，请重启以加载新配置。",
+        if launch.shortcut_ready {
+            "已发送启动请求。若桌面端已在运行，请重启以加载新配置。"
+        } else {
+            "已发送启动请求。桌面快捷方式未能创建，可从开始菜单打开 ChatGPT。"
+        },
     );
-    thread::sleep(Duration::from_millis(950));
+    thread::sleep(Duration::from_millis(if launch.shortcut_ready {
+        950
+    } else {
+        3500
+    }));
     app.exit(0);
-    Ok(())
+    Ok(Outcome::Launched)
 }
 #[tauri::command]
-async fn setup(app: AppHandle) -> std::result::Result<(), run_log::Failure> {
-    tauri::async_runtime::spawn_blocking(move || run(app))
+async fn setup(
+    app: AppHandle,
+    skip_language_check: bool,
+) -> std::result::Result<Outcome, run_log::Failure> {
+    tauri::async_runtime::spawn_blocking(move || run(app, skip_language_check))
         .await
         .unwrap_or(Err("配置中断，请重试。"))
         .map_err(run_log::failure)

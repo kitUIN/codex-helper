@@ -10,6 +10,7 @@ let listening = false
 let timer
 let lastUpdate
 let backupTimer
+let launchTimer
 
 function showBackup(prompt) {
   clearInterval(backupTimer)
@@ -128,10 +129,31 @@ function progress(payload) {
   el('percent').textContent = payload.percent + '%'
 }
 
-async function run() {
+function showLanguageWarning() {
+  running = false
+  el('title').textContent = '配置已保存，中文界面可能暂时不可用'
+  el('message').textContent = '无法确认 ab.chatgpt.com 可用。请检查网络后重试，或直接启动。'
+  el('detail').textContent = '若仍显示英文，请在网络恢复后从系统托盘完全退出 ChatGPT，再重新打开。'
+  el('overall').hidden = el('copy').hidden = true
+  el('detail').hidden = footer.hidden = el('launch').hidden = false
+  el('retry').textContent = '重新检查'
+  el('retry').focus()
+  const deadline = Date.now() + 15000
+  const tick = () => {
+    const left = Math.ceil((deadline - Date.now()) / 1000)
+    if (left <= 0) return run(true)
+    el('launch').textContent = '直接启动 (' + left + 's)'
+  }
+  tick()
+  launchTimer = setInterval(tick, 1000)
+}
+
+async function run(skipLanguageCheck = false) {
   if (running) return
   running = true
-  footer.hidden = el('detail').hidden = true
+  clearInterval(launchTimer)
+  footer.hidden = el('detail').hidden = el('launch').hidden = true
+  el('copy').hidden = false
   el('overall').hidden = false
   progress(last.step === 4 ? last : initial)
   try {
@@ -140,7 +162,8 @@ async function run() {
       await window.__TAURI__.event.listen('progress', ({ payload }) => progress(payload))
       listening = true
     }
-    await invoke('setup')
+    const outcome = await invoke('setup', { skipLanguageCheck })
+    if (outcome === 'LanguageOffline') showLanguageWarning()
   } catch (error) {
     running = false
     showBackup(null)
@@ -156,8 +179,12 @@ async function run() {
     el('retry').focus()
   }
 }
-el('close').onclick = () => current.close()
-el('retry').onclick = run
+el('close').onclick = () => {
+  clearInterval(launchTimer)
+  current.close()
+}
+el('launch').onclick = () => run(true)
+el('retry').onclick = () => run()
 el('copy').onclick = async () => {
   try {
     await navigator.clipboard.writeText(el('message').textContent)
@@ -173,6 +200,6 @@ document.addEventListener('keydown', event => {
     submitBackup(null)
     return
   }
-  if (event.key === 'Escape' && (!running || last.step < 3)) current.close()
+  if (event.key === 'Escape' && (!running || last.step < 3)) el('close').click()
 })
 run()

@@ -1,6 +1,6 @@
 [package]
 name = "codex-helper"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2024"
 build = "build.rs"
 
@@ -20,10 +20,12 @@ base64 = "0.22"
 getrandom = "0.3"
 toml_edit = "0.23"
 tempfile = "3"
+rusty-leveldb = "4"
+uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
 fs2 = "0.4"
 winreg = "0.56"
-windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_System_Com"] }
+windows = { version = "0.62", features = ["Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_System_Com"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Security_WinTrust", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "fast"] }
 
