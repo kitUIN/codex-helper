@@ -1,5 +1,4 @@
 pub(crate) mod backup;
-pub(crate) mod locale;
 mod process;
 pub(crate) mod shortcut;
 mod store;
@@ -10,7 +9,7 @@ use std::{
 };
 use windows::{
     Win32::{System::Com::*, UI::Shell::*},
-    core::{HSTRING, PCWSTR, w},
+    core::{HSTRING, PCWSTR},
 };
 
 const ERROR: &str = "未能确认 ChatGPT 包身份、版本或启动入口，请检查商店安装和系统策略。";
@@ -314,18 +313,11 @@ fn with_com<T, E: From<windows::core::Error>>(
     }
 }
 
-pub fn launch(id: &str, simplified_chinese: bool) -> Result<()> {
-    // Match Electron's startup locale to the saved preference. Keep the
-    // shortcut language-neutral so later changes in Settings are respected.
-    let args = if simplified_chinese {
-        w!("--lang=zh-CN")
-    } else {
-        PCWSTR::null()
-    };
+pub fn launch(id: &str) -> Result<()> {
     with_com(|| unsafe {
         let mgr: IApplicationActivationManager =
             CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
-        mgr.ActivateApplication(&HSTRING::from(id), args, AO_NONE)
+        mgr.ActivateApplication(&HSTRING::from(id), PCWSTR::null(), AO_NONE)
     })
     .map(|_| ())
     .map_err(|error| {

@@ -1,6 +1,6 @@
 [package]
 name = "codex-helper"
-version = "1.0.7"
+version = "1.0.8"
 edition = "2024"
 build = "build.rs"
 
@@ -20,8 +20,6 @@ base64 = "0.22"
 getrandom = "0.3"
 toml_edit = "0.23"
 tempfile = "3"
-rusty-leveldb = "4"
-uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
 fs2 = "0.4"
 winreg = "0.56"

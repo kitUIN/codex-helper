@@ -129,15 +129,7 @@ struct Setup {
 
 struct Launch {
     id: String,
-    simplified_chinese: bool,
-    language_cached: bool,
     shortcut_ready: bool,
-}
-
-#[derive(Serialize)]
-enum Outcome {
-    LanguageOffline,
-    Launched,
 }
 
 static SETUP: Mutex<Setup> = Mutex::new(Setup {
@@ -145,7 +137,7 @@ static SETUP: Mutex<Setup> = Mutex::new(Setup {
     launch: None,
 });
 
-fn run(app: AppHandle, skip_language_check: bool) -> Result<Outcome> {
+fn run(app: AppHandle) -> Result<()> {
     let mut setup = SETUP.try_lock().map_err(|_| "助手正在运行。")?;
     if setup.launch.is_none() {
         progress(&app, 0, 5, "正在验证中转站授权并检查密钥状态");
@@ -207,38 +199,23 @@ fn run(app: AppHandle, skip_language_check: bool) -> Result<Outcome> {
         let state = dir.join(secure::hash(home.as_os_str().as_encoded_bytes()));
         fs::create_dir_all(&state).map_err(|_| LOCAL)?;
         progress(&app, 3, 80, "正在验证并保存供应商配置…");
-        let settings = config::apply(
+        config::apply(
             &home,
             &state,
             &session.bootstrap.origin,
             &policy,
             setup.installed_by_helper,
         )?;
-        let language_cached = if setup.installed_by_helper {
-            run_log::write(format_args!("本次安装已将桌面端语言设为简体中文"));
-            desktop::locale::prepare()
-        } else {
-            run_log::write(format_args!("桌面端已安装，保留现有语言设置"));
-            false
-        };
-        progress(&app, 4, 86, "正在检查桌面快捷方式…");
+        if setup.installed_by_helper {
+            run_log::write(format_args!("本次安装使用桌面端的自动语言检测"));
+        }
+        progress(&app, 4, 90, "正在检查桌面快捷方式…");
         let shortcut_ready = desktop::shortcut::ensure(&app, &id);
-        setup.launch = Some(Launch {
-            id,
-            simplified_chinese: settings.simplified_chinese,
-            language_cached,
-            shortcut_ready,
-        });
+        setup.launch = Some(Launch { id, shortcut_ready });
     }
     let launch = setup.launch.as_ref().unwrap();
-    if launch.simplified_chinese && !launch.language_cached && !skip_language_check {
-        progress(&app, 4, 90, "已设置简体中文，正在检查桌面端语言服务连接…");
-        if !desktop::locale::service_reachable() {
-            return Ok(Outcome::LanguageOffline);
-        }
-    }
     progress(&app, 4, 95, "正在请求 Windows 启动应用…");
-    desktop::launch(&launch.id, launch.simplified_chinese)?;
+    desktop::launch(&launch.id)?;
     progress(
         &app,
         5,
@@ -255,14 +232,11 @@ fn run(app: AppHandle, skip_language_check: bool) -> Result<Outcome> {
         3500
     }));
     app.exit(0);
-    Ok(Outcome::Launched)
+    Ok(())
 }
 #[tauri::command]
-async fn setup(
-    app: AppHandle,
-    skip_language_check: bool,
-) -> std::result::Result<Outcome, run_log::Failure> {
-    tauri::async_runtime::spawn_blocking(move || run(app, skip_language_check))
+async fn setup(app: AppHandle) -> std::result::Result<(), run_log::Failure> {
+    tauri::async_runtime::spawn_blocking(move || run(app))
         .await
         .unwrap_or(Err("配置中断，请重试。"))
         .map_err(run_log::failure)

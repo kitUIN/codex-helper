@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 use tempfile::NamedTempFile;
-use toml_edit::{DocumentMut, Item, Table, TableLike, Value, value};
+use toml_edit::{DocumentMut, Item, Table, Value, value};
 use windows_sys::{
     Win32::{
         Foundation::SYSTEMTIME, Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
@@ -27,7 +27,6 @@ const BACKUP: &str = "无法备份 config.toml，已停止写入。请检查 bac
 const CONFLICT: &str = "配置已被其他程序修改，请在编辑完成后重试。";
 const FORMAT: &str = "配置内容不兼容，请检查 config.toml 和权限配置。";
 const CREDENTIAL_PREFIX: &str = "CODEX_HELPER_API_KEY_";
-const SIMPLIFIED_CHINESE: &str = "zh-CN";
 
 #[derive(Deserialize)]
 pub struct Policy {
@@ -129,12 +128,7 @@ fn permissions(doc: &mut DocumentMut, state: &mut State, enable: bool) -> Result
     Ok(())
 }
 
-#[derive(Debug, PartialEq)]
-pub struct DesktopSettings {
-    pub simplified_chinese: bool,
-}
-
-fn set_string(table: &mut dyn TableLike, key: &str, text: &str) -> Result<()> {
+fn set_string(table: &mut Table, key: &str, text: &str) -> Result<()> {
     let item = table.entry(key).or_insert_with(|| value(text));
     if item.as_str() != Some(text) {
         let current = item.as_value_mut().ok_or(FORMAT)?;
@@ -152,7 +146,7 @@ fn merge(
     env: &str,
     origin: &str,
     installed_by_helper: bool,
-) -> Result<(String, DesktopSettings)> {
+) -> Result<String> {
     if c.wire_api != "responses"
         || !c.url.starts_with("https://")
         || !c.apikey.starts_with("sk-")
@@ -169,14 +163,12 @@ fn merge(
     }
     let mut doc: DocumentMut = raw.parse().map_err(|_| FORMAT)?;
     permissions(&mut doc, state, c.full_access)?;
-    // Uninstalling the Windows package leaves CODEX_HOME and its language preference intact.
-    if installed_by_helper {
-        let desktop = doc
-            .entry("desktop")
-            .or_insert(Item::Table(Table::new()))
+    // Auto-detect is stored as an absent key. CODEX_HOME can survive an uninstall.
+    if installed_by_helper && let Some(desktop) = doc.get_mut("desktop") {
+        desktop
             .as_table_like_mut()
-            .ok_or(FORMAT)?;
-        set_string(desktop, "localeOverride", SIMPLIFIED_CHINESE)?;
+            .ok_or(FORMAT)?
+            .remove("localeOverride");
     }
     let logical = c.logical_id(origin);
     let providers = doc
@@ -245,15 +237,7 @@ fn merge(
             key_hash: hash(c.apikey.as_bytes()),
         },
     );
-    let simplified_chinese = checked
-        .get("desktop")
-        .and_then(|d| d.get("localeOverride"))
-        .and_then(Item::as_str)
-        .is_some_and(|locale| locale.eq_ignore_ascii_case(SIMPLIFIED_CHINESE));
-    if installed_by_helper && !simplified_chinese {
-        return Err(FORMAT);
-    }
-    Ok((out, DesktopSettings { simplified_chinese }))
+    Ok(out)
 }
 
 fn stage(dir: &Path, prefix: &str, data: &[u8]) -> io::Result<NamedTempFile> {
@@ -412,7 +396,7 @@ pub fn apply(
     origin: &str,
     c: &Policy,
     installed_by_helper: bool,
-) -> Result<DesktopSettings> {
+) -> Result<()> {
     fs::create_dir_all(home).map_err(|_| IO)?;
     let path = home.join("config.toml");
     let (reg, _) = RegKey::predef(HKEY_CURRENT_USER)
@@ -448,10 +432,10 @@ pub fn apply(
             })
         });
         let raw = before.as_deref().unwrap_or_default();
-        let (candidate, settings) = merge(raw, &mut state, c, &env, origin, installed_by_helper)?;
+        let candidate = merge(raw, &mut state, c, &env, origin, installed_by_helper)?;
         let update = prepare_config(home, before.as_deref(), &candidate)?;
         if update.is_none() && created.is_none() {
-            return Ok(settings);
+            return Ok(());
         }
         let journal = Journal {
             before: raw.to_owned(),
@@ -485,7 +469,7 @@ pub fn apply(
         })();
         recover(dir, &path, &reg)?;
         if result != Err(CONFLICT) {
-            return result.map(|()| settings);
+            return result;
         }
     }
     Err(CONFLICT)
@@ -523,7 +507,7 @@ mod tests {
                 data["supports_websockets"] = enabled.into();
             }
             let c = serde_json::from_value(data).unwrap();
-            (raw, _) = merge(&raw, &mut state, &c, "KEY", SITE, false).unwrap();
+            raw = merge(&raw, &mut state, &c, "KEY", SITE, false).unwrap();
             let doc: DocumentMut = raw.parse().unwrap();
             assert_eq!(doc["model_provider"].as_str(), Some("custom"));
             assert_eq!(
@@ -635,89 +619,78 @@ mod tests {
     }
 
     #[test]
-    fn first_install_defaults_to_simplified_chinese_and_preserves_other_settings() {
+    fn install_leaves_auto_detect_unchanged() {
         for raw in [
             "",
             "[desktop]\nconversationDetailMode = 'full'\n",
             "desktop.conversationDetailMode = 'full'\n",
             "desktop = { conversationDetailMode = 'full' }\n",
         ] {
+            let result = merge(raw, &mut State::default(), &policy(), "KEY", SITE, true).unwrap();
+            let doc: DocumentMut = result.parse().unwrap();
+            if raw.is_empty() {
+                assert!(!doc.contains_key("desktop"));
+            } else {
+                assert!(result.contains(raw));
+                assert!(doc["desktop"].get("localeOverride").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn reinstall_removes_only_the_desktop_language_override() {
+        for raw in [
+            "[desktop]\nlocaleOverride = 'zh-CN'\nconversationDetailMode = 'full'\n",
+            "desktop = { localeOverride = 'en-US', conversationDetailMode = 'full' }\n",
+            "desktop.localeOverride = 'zh-TW'\ndesktop.conversationDetailMode = 'full'\n",
+            "[desktop]\nlocaleOverride = ''\nconversationDetailMode = 'full'\n",
+        ] {
+            let raw = format!("{raw}[other]\nlocaleOverride = 'de-DE' # unrelated\n");
             let mut state = State::default();
             let c = policy();
-            let (first, settings) = merge(raw, &mut state, &c, "KEY", SITE, true).unwrap();
-            assert!(settings.simplified_chinese);
-            let doc: DocumentMut = first.parse().unwrap();
-            assert_eq!(doc["desktop"]["localeOverride"].as_str(), Some("zh-CN"));
-            if !raw.is_empty() {
-                assert_eq!(
-                    doc["desktop"]["conversationDetailMode"].as_str(),
-                    Some("full")
-                );
-            }
+            let updated = merge(&raw, &mut state, &c, "KEY", SITE, true).unwrap();
+            let doc: DocumentMut = updated.parse().unwrap();
+            assert!(doc["desktop"].get("localeOverride").is_none());
             assert_eq!(
-                merge(&first, &mut state, &c, "KEY", SITE, true).unwrap(),
-                (first, settings)
+                doc["desktop"]["conversationDetailMode"].as_str(),
+                Some("full")
+            );
+            assert!(updated.contains("localeOverride = 'de-DE' # unrelated"));
+            assert_eq!(
+                merge(&updated, &mut state, &c, "KEY", SITE, true).unwrap(),
+                updated
             );
         }
     }
 
     #[test]
-    fn reinstall_replaces_the_previous_language_and_preserves_other_settings() {
+    fn reinstall_resets_a_standalone_locale_override() {
         for raw in [
-            "[desktop]\nlocaleOverride = 'en-US' # language\nconversationDetailMode = 'full'\n",
-            "desktop = { localeOverride = 'zh-TW', conversationDetailMode = 'full' }\n",
-            "desktop.localeOverride = ''\ndesktop.conversationDetailMode = 'full'\n",
+            "[desktop]\nlocaleOverride = \"zh-CN\"\n",
+            "desktop.localeOverride = 'en-US'\n",
+            "desktop = { localeOverride = 'zh-CN' }\n",
         ] {
-            let mut state = State::default();
-            let c = policy();
-            let (updated, settings) = merge(raw, &mut state, &c, "KEY", SITE, true).unwrap();
-            assert!(settings.simplified_chinese);
-            let doc: DocumentMut = updated.parse().unwrap();
-            assert_eq!(doc["desktop"]["localeOverride"].as_str(), Some("zh-CN"));
-            assert_eq!(
-                doc["desktop"]["conversationDetailMode"].as_str(),
-                Some("full")
-            );
-            if raw.contains("# language") {
-                assert!(updated.contains("# language"));
-            }
-            assert_eq!(
-                merge(&updated, &mut state, &c, "KEY", SITE, true).unwrap(),
-                (updated, settings)
-            );
+            let result = merge(raw, &mut State::default(), &policy(), "KEY", SITE, true).unwrap();
+            assert!(!result.contains("localeOverride"));
         }
     }
 
     #[test]
     fn existing_installs_keep_explicit_language_or_auto_detect() {
-        let c = policy();
         for raw in [
             "[desktop]\nlocaleOverride = 'en-US' # user setting\n",
             "desktop = { localeOverride = 'zh-TW' }\n",
-            "desktop.localeOverride = ''\n",
-        ] {
-            let (result, settings) =
-                merge(raw, &mut State::default(), &c, "KEY", SITE, false).unwrap();
-            assert!(!settings.simplified_chinese);
-            assert!(result.contains(raw));
-            assert!(!result.contains("zh-CN"));
-        }
-        for raw in ["", "[desktop]\nconversationDetailMode = 'full'\n"] {
-            let (result, settings) =
-                merge(raw, &mut State::default(), &c, "KEY", SITE, false).unwrap();
-            assert!(!settings.simplified_chinese);
-            assert!(!result.contains("localeOverride"));
-        }
-        let (_, existing) = merge(
             "desktop.localeOverride = 'zh-CN'\n",
-            &mut State::default(),
-            &c,
-            "KEY",
-            SITE,
-            false,
-        )
-        .unwrap();
-        assert!(existing.simplified_chinese);
+            "desktop.localeOverride = ''\n",
+            "[desktop]\nconversationDetailMode = 'full'\n",
+        ] {
+            let result = merge(raw, &mut State::default(), &policy(), "KEY", SITE, false).unwrap();
+            assert!(result.contains(raw));
+            assert_eq!(
+                result.contains("localeOverride"),
+                raw.contains("localeOverride")
+            );
+        }
     }
 
     #[test]
@@ -725,7 +698,7 @@ mod tests {
         let raw = "# hello\nmodel = 'before' # comment\n[model_providers.custom]\nname='local'\n";
         let mut state = State::default();
         let mut c = policy();
-        let (first, settings) = merge(raw, &mut state, &c, "TEST_KEY", SITE, false).unwrap();
+        let first = merge(raw, &mut state, &c, "TEST_KEY", SITE, false).unwrap();
         assert!(
             first.contains("custom_2")
                 && first.contains("name='local'")
@@ -734,16 +707,15 @@ mod tests {
         );
         assert_eq!(
             merge(&first, &mut state, &c, "TEST_KEY", SITE, false).unwrap(),
-            (first.clone(), settings)
+            first
         );
         c.remote_compaction = false;
-        let (changed, _) = merge(&first, &mut state, &c, "TEST_KEY", SITE, false).unwrap();
+        let changed = merge(&first, &mut state, &c, "TEST_KEY", SITE, false).unwrap();
         assert!(changed.contains("unsupported") && !changed.contains("custom_3"));
         let edited = changed.replace("OpenAI", "edited");
         assert!(
             merge(&edited, &mut state, &c, "NEW_KEY", SITE, false)
                 .unwrap()
-                .0
                 .contains("custom_3")
         );
         assert!(merge("[bad", &mut state, &c, "TEST_KEY", SITE, false).is_err());
@@ -752,8 +724,8 @@ mod tests {
     fn same_provider_on_different_config_origins_keeps_separate_credentials() {
         let mut state = State::default();
         let c = policy();
-        let (first, _) = merge("", &mut state, &c, "FIRST", SITE, false).unwrap();
-        let (second, _) = merge(
+        let first = merge("", &mut state, &c, "FIRST", SITE, false).unwrap();
+        let second = merge(
             &first,
             &mut state,
             &c,
@@ -806,7 +778,7 @@ mod tests {
         let mut c = policy();
         c.full_access = true;
         let mut state = State::default();
-        let (first, _) = merge(
+        let first = merge(
             "sandbox_mode='read-only'\n",
             &mut state,
             &c,
@@ -817,7 +789,7 @@ mod tests {
         .unwrap();
         assert!(first.contains("danger-full-access") && !first.contains("default_permissions"));
         c.full_access = false;
-        let (second, _) = merge(&first, &mut state, &c, "KEY", SITE, false).unwrap();
+        let second = merge(&first, &mut state, &c, "KEY", SITE, false).unwrap();
         assert!(second.contains("read-only") && !second.contains("approval_policy"));
     }
 }
