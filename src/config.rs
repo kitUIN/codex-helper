@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 use tempfile::NamedTempFile;
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{DocumentMut, Item, Table, TableLike, Value, value};
 use windows_sys::{
     Win32::{
         Foundation::SYSTEMTIME, Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
@@ -27,6 +27,7 @@ const BACKUP: &str = "无法备份 config.toml，已停止写入。请检查 bac
 const CONFLICT: &str = "配置已被其他程序修改，请在编辑完成后重试。";
 const FORMAT: &str = "配置内容不兼容，请检查 config.toml 和权限配置。";
 const CREDENTIAL_PREFIX: &str = "CODEX_HELPER_API_KEY_";
+const SIMPLIFIED_CHINESE: &str = "zh-CN";
 
 #[derive(Deserialize)]
 pub struct Policy {
@@ -131,7 +132,17 @@ fn permissions(doc: &mut DocumentMut, state: &mut State, enable: bool) -> Result
 #[derive(Debug, PartialEq)]
 pub struct DesktopSettings {
     pub simplified_chinese: bool,
-    pub first_install: bool,
+}
+
+fn set_string(table: &mut dyn TableLike, key: &str, text: &str) -> Result<()> {
+    let item = table.entry(key).or_insert_with(|| value(text));
+    if item.as_str() != Some(text) {
+        let current = item.as_value_mut().ok_or(FORMAT)?;
+        let mut updated = Value::from(text);
+        *updated.decor_mut() = current.decor().clone();
+        *current = updated;
+    }
+    Ok(())
 }
 
 fn merge(
@@ -140,7 +151,7 @@ fn merge(
     c: &Policy,
     env: &str,
     origin: &str,
-    first_install: bool,
+    installed_by_helper: bool,
 ) -> Result<(String, DesktopSettings)> {
     if c.wire_api != "responses"
         || !c.url.starts_with("https://")
@@ -158,13 +169,14 @@ fn merge(
     }
     let mut doc: DocumentMut = raw.parse().map_err(|_| FORMAT)?;
     permissions(&mut doc, state, c.full_access)?;
-    if first_install {
-        doc.entry("desktop")
+    // Uninstalling the Windows package leaves CODEX_HOME and its language preference intact.
+    if installed_by_helper {
+        let desktop = doc
+            .entry("desktop")
             .or_insert(Item::Table(Table::new()))
             .as_table_like_mut()
-            .ok_or(FORMAT)?
-            .entry("localeOverride")
-            .or_insert(value("zh-CN"));
+            .ok_or(FORMAT)?;
+        set_string(desktop, "localeOverride", SIMPLIFIED_CHINESE)?;
     }
     let logical = c.logical_id(origin);
     let providers = doc
@@ -207,13 +219,7 @@ fn merge(
         ("model", &c.model),
         ("model_reasoning_effort", &c.reasoning_effort),
     ] {
-        if doc.get(k).and_then(Item::as_str) != Some(v) {
-            let mut updated = value(v);
-            if let Some(original) = doc.get(k).and_then(Item::as_value) {
-                *updated.as_value_mut().unwrap().decor_mut() = original.decor().clone();
-            }
-            doc[k] = updated;
-        }
+        set_string(doc.as_table_mut(), k, v)?;
     }
     let out = doc.to_string();
     let checked: DocumentMut = out.parse().map_err(|_| FORMAT)?;
@@ -243,14 +249,11 @@ fn merge(
         .get("desktop")
         .and_then(|d| d.get("localeOverride"))
         .and_then(Item::as_str)
-        .is_some_and(|locale| locale.eq_ignore_ascii_case("zh-CN"));
-    Ok((
-        out,
-        DesktopSettings {
-            simplified_chinese,
-            first_install,
-        },
-    ))
+        .is_some_and(|locale| locale.eq_ignore_ascii_case(SIMPLIFIED_CHINESE));
+    if installed_by_helper && !simplified_chinese {
+        return Err(FORMAT);
+    }
+    Ok((out, DesktopSettings { simplified_chinese }))
 }
 
 fn stage(dir: &Path, prefix: &str, data: &[u8]) -> io::Result<NamedTempFile> {
@@ -403,14 +406,6 @@ fn recover(dir: &Path, path: &Path, reg: &RegKey) -> Result<()> {
     fs::remove_file(marker).map_err(|_| IO)
 }
 
-fn first_desktop_install(home: &Path, installed_by_helper: bool) -> bool {
-    // A reinstall can retain a previous language (including auto-detect) in desktop state.
-    installed_by_helper
-        && [".codex-global-state.sqlite", ".codex-global-state.json"]
-            .iter()
-            .all(|name| matches!(home.join(name).try_exists(), Ok(false)))
-}
-
 pub fn apply(
     home: &Path,
     dir: &Path,
@@ -453,8 +448,7 @@ pub fn apply(
             })
         });
         let raw = before.as_deref().unwrap_or_default();
-        let first_install = first_desktop_install(home, installed_by_helper);
-        let (candidate, settings) = merge(raw, &mut state, c, &env, origin, first_install)?;
+        let (candidate, settings) = merge(raw, &mut state, c, &env, origin, installed_by_helper)?;
         let update = prepare_config(home, before.as_deref(), &candidate)?;
         if update.is_none() && created.is_none() {
             return Ok(settings);
@@ -641,18 +635,6 @@ mod tests {
     }
 
     #[test]
-    fn only_new_desktop_installs_without_previous_state_get_a_default_locale() {
-        let home = tempfile::tempdir().unwrap();
-        assert!(!first_desktop_install(home.path(), false));
-        assert!(first_desktop_install(home.path(), true));
-        for name in [".codex-global-state.sqlite", ".codex-global-state.json"] {
-            let previous = tempfile::tempdir().unwrap();
-            fs::write(previous.path().join(name), b"").unwrap();
-            assert!(!first_desktop_install(previous.path(), true));
-        }
-    }
-
-    #[test]
     fn first_install_defaults_to_simplified_chinese_and_preserves_other_settings() {
         for raw in [
             "",
@@ -663,7 +645,7 @@ mod tests {
             let mut state = State::default();
             let c = policy();
             let (first, settings) = merge(raw, &mut state, &c, "KEY", SITE, true).unwrap();
-            assert!(settings.simplified_chinese && settings.first_install);
+            assert!(settings.simplified_chinese);
             let doc: DocumentMut = first.parse().unwrap();
             assert_eq!(doc["desktop"]["localeOverride"].as_str(), Some("zh-CN"));
             if !raw.is_empty() {
@@ -680,7 +662,34 @@ mod tests {
     }
 
     #[test]
-    fn preserves_explicit_language_and_leaves_existing_installs_on_auto_detect() {
+    fn reinstall_replaces_the_previous_language_and_preserves_other_settings() {
+        for raw in [
+            "[desktop]\nlocaleOverride = 'en-US' # language\nconversationDetailMode = 'full'\n",
+            "desktop = { localeOverride = 'zh-TW', conversationDetailMode = 'full' }\n",
+            "desktop.localeOverride = ''\ndesktop.conversationDetailMode = 'full'\n",
+        ] {
+            let mut state = State::default();
+            let c = policy();
+            let (updated, settings) = merge(raw, &mut state, &c, "KEY", SITE, true).unwrap();
+            assert!(settings.simplified_chinese);
+            let doc: DocumentMut = updated.parse().unwrap();
+            assert_eq!(doc["desktop"]["localeOverride"].as_str(), Some("zh-CN"));
+            assert_eq!(
+                doc["desktop"]["conversationDetailMode"].as_str(),
+                Some("full")
+            );
+            if raw.contains("# language") {
+                assert!(updated.contains("# language"));
+            }
+            assert_eq!(
+                merge(&updated, &mut state, &c, "KEY", SITE, true).unwrap(),
+                (updated, settings)
+            );
+        }
+    }
+
+    #[test]
+    fn existing_installs_keep_explicit_language_or_auto_detect() {
         let c = policy();
         for raw in [
             "[desktop]\nlocaleOverride = 'en-US' # user setting\n",
@@ -688,7 +697,7 @@ mod tests {
             "desktop.localeOverride = ''\n",
         ] {
             let (result, settings) =
-                merge(raw, &mut State::default(), &c, "KEY", SITE, true).unwrap();
+                merge(raw, &mut State::default(), &c, "KEY", SITE, false).unwrap();
             assert!(!settings.simplified_chinese);
             assert!(result.contains(raw));
             assert!(!result.contains("zh-CN"));
@@ -708,7 +717,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(existing.simplified_chinese && !existing.first_install);
+        assert!(existing.simplified_chinese);
     }
 
     #[test]

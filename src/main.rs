@@ -214,8 +214,13 @@ fn run(app: AppHandle, skip_language_check: bool) -> Result<Outcome> {
             &policy,
             setup.installed_by_helper,
         )?;
-        let language_cached =
-            settings.first_install && settings.simplified_chinese && desktop::locale::prepare();
+        let language_cached = if setup.installed_by_helper {
+            run_log::write(format_args!("本次安装已将桌面端语言设为简体中文"));
+            desktop::locale::prepare()
+        } else {
+            run_log::write(format_args!("桌面端已安装，保留现有语言设置"));
+            false
+        };
         progress(&app, 4, 86, "正在检查桌面快捷方式…");
         let shortcut_ready = desktop::shortcut::ensure(&app, &id);
         setup.launch = Some(Launch {
