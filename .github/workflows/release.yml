@@ -20,8 +20,6 @@ permissions:
   contents: read
 env:
   CODEX_HELPER_INSTALL_PRIORITY: ${{ inputs.install_priority || vars.CODEX_HELPER_INSTALL_PRIORITY || 'offline' }}
-  # Only PRs use the test key. Manual and tag builds require the deployment's public key.
-  CODEX_HELPER_PUBLIC_KEY: ${{ github.event_name == 'pull_request' && 'I7xUkSwebpLEqGglyGfif/3FVb/71CRPF6Jqv//ull0=' || vars.CODEX_HELPER_PUBLIC_KEY }}
 jobs:
   build:
     runs-on: windows-2025

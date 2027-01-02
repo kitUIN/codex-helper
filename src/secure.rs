@@ -1,6 +1,5 @@
 use crate::Result;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -18,8 +17,6 @@ use zeroize::{Zeroize, Zeroizing};
 
 const BAD: &str = "此文件没有有效授权，请从密钥列表重新下载。";
 const BAD_SIGNATURE: &str = "助手签名验证失败，请从密钥列表重新下载。";
-// Compiled into the template, outside the writable RCDATA block.
-static PUBLIC_KEY: &[u8; 32] = include_bytes!(concat!(env!("OUT_DIR"), "/verify-key.bin"));
 pub fn hash(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
@@ -31,31 +28,17 @@ pub struct Bootstrap {
 }
 
 const RESOURCE_SIZE: usize = 4096;
-fn parse_bootstrap(
-    raw: &[u8],
-    public_key: &[u8; 32],
-    version: &str,
-    arch: &str,
-) -> Result<Bootstrap> {
+fn parse_bootstrap(raw: &[u8], version: &str, arch: &str) -> Result<Bootstrap> {
     if raw.len() != RESOURCE_SIZE || raw.last() != Some(&0) {
         return Err(BAD);
     }
-    let (message, signature) = std::str::from_utf8(raw)
+    let text = std::str::from_utf8(raw)
         .map_err(|_| BAD)?
-        .trim_end_matches('\0')
-        .rsplit_once('\n')
-        .ok_or(BAD)?;
-    if signature.is_empty() {
+        .trim_end_matches('\0');
+    if text.contains('\0') {
         return Err(BAD);
     }
-    let mut sig = [0; 64];
-    if URL_SAFE_NO_PAD.decode_slice(signature, &mut sig) != Ok(sig.len()) {
-        return Err(BAD_SIGNATURE);
-    }
-    let key = VerifyingKey::from_bytes(public_key).map_err(|_| BAD_SIGNATURE)?;
-    key.verify_strict(message.as_bytes(), &Signature::from_bytes(&sig))
-        .map_err(|_| BAD_SIGNATURE)?;
-    let mut fields = message.split('\n');
+    let mut fields = text.split('\n');
     if fields.next() != Some("CODEX-HELPER-3")
         || fields.next() != Some(version)
         || fields.next() != Some(arch)
@@ -63,13 +46,18 @@ fn parse_bootstrap(
         return Err(BAD);
     }
     let require_authenticode = match fields.next() {
-        Some("ed25519") => false,
-        Some("ed25519+authenticode") => true,
+        Some("none" | "ed25519") => false,
+        Some("authenticode" | "ed25519+authenticode") => true,
         _ => return Err(BAD),
     };
     let origin = fields.next().ok_or(BAD)?;
     let grant = fields.next().ok_or(BAD)?;
-    if fields.next().is_some() {
+    let valid_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    if let Some(legacy_signature) = fields.next()
+        && (legacy_signature.is_empty()
+            || !legacy_signature.bytes().all(valid_char)
+            || fields.next().is_some())
+    {
         return Err(BAD);
     }
     let url = url::Url::parse(origin).map_err(|_| BAD)?;
@@ -83,7 +71,6 @@ fn parse_bootstrap(
         .strip_prefix("v1.")
         .and_then(|s| s.split_once('.'))
         .ok_or(BAD)?;
-    let valid_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
     if !key_id.starts_with(|c: char| c.is_ascii_alphabetic())
         || key_id.len() > 64
         || !key_id.bytes().all(valid_char)
@@ -99,7 +86,7 @@ fn parse_bootstrap(
     })
 }
 
-// The signed policy determines whether an additional Windows signature is mandatory.
+// The resource policy determines whether a Windows Authenticode signature is mandatory.
 fn verify_image(path: &Path) -> Result<()> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut file = WINTRUST_FILE_INFO {
@@ -136,7 +123,7 @@ pub fn bootstrap() -> Result<Bootstrap> {
         }
         slice::from_raw_parts(p.cast::<u8>(), RESOURCE_SIZE)
     };
-    let bootstrap = parse_bootstrap(raw, PUBLIC_KEY, env!("CARGO_PKG_VERSION"), crate::ARCH)?;
+    let bootstrap = parse_bootstrap(raw, env!("CARGO_PKG_VERSION"), crate::ARCH)?;
     if bootstrap.require_authenticode {
         verify_image(&std::env::current_exe().map_err(|_| BAD)?)?;
     }
@@ -245,61 +232,38 @@ mod tests {
         raw
     }
     fn parse(block: &[u8]) -> Result<Bootstrap> {
-        parse_bootstrap(block, test_key().verifying_key().as_bytes(), "1.0.0", "x64")
-    }
-    fn test_key() -> ed25519_dalek::SigningKey {
-        ed25519_dalek::SigningKey::from_bytes(b"0123456789abcdef0123456789abcdef")
-    }
-    fn signed(message: &str) -> [u8; RESOURCE_SIZE] {
-        use ed25519_dalek::Signer;
-        let sig = test_key().sign(message.as_bytes());
-        resource(&format!(
-            "{message}\n{}",
-            URL_SAFE_NO_PAD.encode(sig.to_bytes())
-        ))
+        parse_bootstrap(block, "1.0.0", "x64")
     }
 
     #[test]
-    fn verifies_go_signatures_and_binds_policy_to_template() {
+    fn parses_modes_with_or_without_legacy_signature_and_binds_template() {
         let grant = format!("v1.test.{}", "a".repeat(80));
-        for (mode, signature, required) in [
-            (
-                "ed25519",
-                "ubQSpu-vbVRkvbcKwxrh6Au6hfz-30ruwPkw4jTHWggUYw4uxd9-l-IKIG1kWWL2ygKLkIgoHUzRabgFLpyyBw",
-                false,
-            ),
-            (
-                "ed25519+authenticode",
-                "4gBcGi54KaaWYuW94XsJx0xBTis5I5mCo4RTZOQ6ZncKKJUd6sXrWRp1WGGhH5N4CnbmLTipO-b4vaNq3ia6Aw",
-                true,
-            ),
+        let legacy_sig =
+            "ubQSpu-vbVRkvbcKwxrh6Au6hfz-30ruwPkw4jTHWggUYw4uxd9-l-IKIG1kWWL2ygKLkIgoHUzRabgFLpyyBw";
+        for (mode, required) in [
+            ("none", false),
+            ("authenticode", true),
+            ("ed25519", false),
+            ("ed25519+authenticode", true),
         ] {
-            let text = format!(
-                "CODEX-HELPER-3\n1.0.0\nx64\n{mode}\nhttps://example.org\n{grant}\n{signature}"
-            );
-            let block = resource(&text);
-            let data = parse(&block).unwrap();
-            assert_eq!(data.require_authenticode, required);
-            assert_eq!(data.origin, "https://example.org");
-            assert_eq!(*data.grant, grant);
-            let key = test_key().verifying_key();
-            assert!(parse_bootstrap(&block, key.as_bytes(), "1.0.1", "x64").is_err());
-            assert!(parse_bootstrap(&block, key.as_bytes(), "1.0.0", "arm64").is_err());
-            assert!(parse_bootstrap(&block, &[0; 32], "1.0.0", "x64").is_err());
-            for field in ["1.0.0", "x64", "example.org", "v1.test", signature] {
-                let mut corrupt = block;
-                corrupt[text.find(field).unwrap()] ^= 1;
-                assert!(parse(&corrupt).is_err());
+            for suffix in ["", &format!("\n{legacy_sig}")] {
+                let text = format!(
+                    "CODEX-HELPER-3\n1.0.0\nx64\n{mode}\nhttps://example.org\n{grant}{suffix}"
+                );
+                let block = resource(&text);
+                let data = parse(&block).unwrap();
+                assert_eq!(data.require_authenticode, required);
+                assert_eq!(data.origin, "https://example.org");
+                assert_eq!(*data.grant, grant);
+                assert!(parse_bootstrap(&block, "1.0.1", "x64").is_err());
+                assert!(parse_bootstrap(&block, "1.0.0", "arm64").is_err());
+                assert!(parse(&resource(&format!("{text}\0junk"))).is_err());
             }
-            let other_mode = if required {
-                "ed25519"
-            } else {
-                "ed25519+authenticode"
-            };
-            assert!(parse(&resource(&text.replace(mode, other_mode))).is_err());
-            assert!(parse(&resource(&text[..text.len() - 1])).is_err());
-            assert!(parse(&resource(&format!("{text}="))).is_err());
-            assert!(parse(&resource(&format!("{text}\0junk"))).is_err());
+            let with_sig = format!(
+                "CODEX-HELPER-3\n1.0.0\nx64\n{mode}\nhttps://example.org\n{grant}\n{legacy_sig}"
+            );
+            assert!(parse(&resource(&format!("{with_sig}="))).is_err());
+            assert!(parse(&resource(&format!("{with_sig}\nextra"))).is_err());
         }
     }
 
@@ -307,8 +271,8 @@ mod tests {
     fn reads_only_a_complete_origin_and_grant() {
         let grant = format!("v1.k1.{}", "a".repeat(80));
         let block = |origin: &str| {
-            signed(&format!(
-                "CODEX-HELPER-3\n1.0.0\nx64\ned25519\n{origin}\n{grant}"
+            resource(&format!(
+                "CODEX-HELPER-3\n1.0.0\nx64\nnone\n{origin}\n{grant}"
             ))
         };
         for origin in [
@@ -336,17 +300,20 @@ mod tests {
         }
         for text in [
             "CODEX-HELPER-3\n",
-            &format!("OTHER-HELPER-3\n1.0.0\nx64\ned25519\nhttps://example.org\n{grant}"),
-            &format!("CODEX-HELPER-4\n1.0.0\nx64\ned25519\nhttps://example.org\n{grant}"),
-            "CODEX-HELPER-3\n1.0.0\nx64\ned25519\nhttps://example.org\nv1.k1.short",
-            &format!("CODEX-HELPER-3\n1.0.0\nx64\nnone\nhttps://example.org\n{grant}"),
+            &format!("OTHER-HELPER-3\n1.0.0\nx64\nnone\nhttps://example.org\n{grant}"),
+            &format!("CODEX-HELPER-4\n1.0.0\nx64\nnone\nhttps://example.org\n{grant}"),
+            "CODEX-HELPER-3\n1.0.0\nx64\nnone\nhttps://example.org\nv1.k1.short",
+            &format!("CODEX-HELPER-3\n1.0.0\nx64\ninvalid\nhttps://example.org\n{grant}"),
+            &format!("CODEX-HELPER-3\n1.0.0\nx64\nnone\nhttps://example.org\n{grant}\n"),
             &format!("CODEX-HELPER-3\n1.0.0\nx64\ned25519\nhttps://example.org\n{grant}\n"),
         ] {
-            assert!(parse(&resource(text)).is_err());
-            assert!(parse(&signed(text)).is_err());
+            assert!(parse(&resource(text)).is_err(), "{text}");
         }
         let mut raw = block("https://example.org");
         assert!(parse(&raw[..RESOURCE_SIZE - 1]).is_err());
+        raw[RESOURCE_SIZE - 1] = b'x';
+        assert!(parse(&raw).is_err());
+        raw[RESOURCE_SIZE - 1] = 0;
         raw[RESOURCE_SIZE - 2] = b'x';
         assert!(parse(&raw).is_err());
     }

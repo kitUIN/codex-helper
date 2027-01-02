@@ -1,5 +1,4 @@
 """Validate the Windows resources in both Release assets, then pin their locations."""
-import base64
 import hashlib
 import json
 import os
@@ -13,7 +12,7 @@ CAPACITY = 4096
 ID = 501
 
 
-def inspect(path, arch, public_key):
+def inspect(path, arch):
     data = path.read_bytes()
 
     def u16(offset):
@@ -51,8 +50,6 @@ def inspect(path, arch, public_key):
     offset = file_offset(u32(entry))
     if u32(entry + 4) != CAPACITY or data[offset:offset + CAPACITY] != MAGIC.ljust(CAPACITY, b"\0"):
         raise ValueError("invalid blank bootstrap resource")
-    if public_key not in data[:offset] and public_key not in data[offset + CAPACITY:]:
-        raise ValueError("missing compiled Ed25519 public key for " + arch)
     return {"name": path.name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "offset": offset}
 
 
@@ -61,12 +58,9 @@ if __name__ == "__main__":
     if os.getenv("GITHUB_EVENT_NAME") == "push" or os.getenv("GITHUB_REF_TYPE") == "tag":
         if os.environ["GITHUB_REF_NAME"] != "v" + version:
             raise ValueError("tag must match Cargo.toml")
-    public_key = base64.b64decode(os.environ["CODEX_HELPER_PUBLIC_KEY"], validate=True)
-    if len(public_key) != 32 or not any(public_key):
-        raise ValueError("invalid Ed25519 public key")
-    assets = {arch: inspect(Path(f"dist/ChatGPTHelper-{arch}.exe"), arch, public_key) for arch in ("x64", "arm64")}
+    assets = {arch: inspect(Path(f"dist/ChatGPTHelper-{arch}.exe"), arch) for arch in ("x64", "arm64")}
     manifest = dict(version=version, resource_version=RESOURCE_VERSION, resource_id=ID, capacity=CAPACITY,
-                    ed25519_public_key=base64.b64encode(public_key).decode("ascii"), assets=assets)
+                    assets=assets)
     raw = json.dumps(manifest, indent=2).encode()
     Path("dist/manifest.json").write_bytes(raw)
     print("CODEX_HELPER_MANIFEST_SHA256=" + hashlib.sha256(raw).hexdigest())

@@ -1,21 +1,34 @@
 # ChatGPT 配置助手
 
-ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置本地编程功能。在服务商网站选好 API 密钥，下载并双击专属助手，即可完成桌面端检测、按需安装、配置和启动，无需手动复制密钥或编辑配置文件。
+ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置本地编程功能。助手会检测并按需安装桌面端，保存配置后启动应用，无需手动复制 API 密钥或编辑配置文件。
+
+使用 new-api 的用户可从[设置引导下载专属助手](#从下载到启动)。站点管理员请看[如何启用一键下载](#在-new-api-启用一键下载)，其他后端可参考[通用对接指南](#2-通用对接指南)。
 
 ## 1. 完整功能流程
 
 ### 从下载到启动
 
-| 步骤 | 用户操作与助手行为 |
-| --- | --- |
-| 1. 下载助手 | 在服务商网站选择密钥和电脑架构，确认推理地址，下载专属 EXE。如果网站提供「完全访问」，仅在需要解除沙盒限制并关闭操作审批时勾选。 |
-| 2. 验证授权 | 双击 EXE。助手先在本机验签，再向配置服务发送 `check`，将短期授权绑定到本机实例。验证失败时停止，不安装桌面端，也不改写编程配置。 |
-| 3. 准备桌面端 | 检查应用身份、版本和启动入口。已安装且符合要求时直接继续。未安装时默认通过微软接口查找离线包，失败后再查询 rg-adguard。服务商也可在构建时选择优先使用 Microsoft Store。 |
-| 4. 获取配置 | 桌面端就绪后，助手发送 `apply`。服务端再次验权，通过后才返回 API 密钥、推理地址、供应商、模型和权限设置。 |
-| 5. 备份并保存配置 | 如需修改已有的 `config.toml`，助手会先备份原文件。随后将密钥写入用户环境变量，在配置中引用变量名，并更新默认供应商、模型和推理强度。 |
-| 6. 启动并退出 | 助手检查桌面快捷方式，再请求 Windows 启动 ChatGPT。若桌面端已在运行，请从系统托盘完全退出后重新打开以加载配置。 |
+在要使用 ChatGPT 的 Windows 电脑上登录 new-api，打开控制台「概览」（`/dashboard/overview`），在设置引导中点击 **「一键傻瓜包」**。无需先创建或选择 API 密钥。引导收起时也能直接下载，展开后可以看到站点的默认模型。
 
-**请勿转发专属 EXE。** 文件包含短期授权码，不含 API 密钥或签名私钥。授权到期后需重新下载，已经领取的 API 密钥仍按自身的有效期和撤销规则生效。
+下载完成后，双击 `ChatGPTHelper.exe`。**请勿转发专属 EXE。** 文件包含可领取配置的短期授权码，不含 API 密钥。GitHub Release 中的两个 EXE 是空白模板，不能直接用于配置。
+
+| 阶段 | 会发生什么 |
+| --- | --- |
+| 1. 下载专属助手 | 浏览器自动识别 x64 或 arm64，无法判断时使用 x64。new-api 核对推理地址、分组和模型权限，在模板副本中写入授权。服务端优先复用可用密钥，找不到时自动创建。一键下载不会授予完全访问权限。 |
+| 2. 验证授权 | 助手先检查本机授权信息（若策略要求则验证 Windows Authenticode 签名），再向 new-api 发送 `check`。服务端检查授权和密钥，首次通过时将授权绑定到本机实例。此时不返回密钥。验证失败会停止，不安装桌面端，也不改写编程配置。 |
+| 3. 准备桌面端 | 助手检查应用身份、版本和启动入口。已安装且符合要求时跳过安装。未安装时默认先查找离线包，站点也可在构建模板时选择优先使用 Microsoft Store。 |
+| 4. 领取配置 | 桌面端就绪后，助手发送 `apply`。new-api 再次核对授权、实例、密钥和模型权限，确认推理地址与签发时一致后，才返回 API 密钥和当前配置。 |
+| 5. 备份并保存 | 如需修改已有的 `config.toml`，助手会先[备份原文件](#配置备份与还原)。密钥保存在 Windows 用户环境变量中，配置文件通过 `env_key` 引用变量名，同时记录推理地址、供应商、默认模型和推理强度。 |
+| 6. 启动桌面端 | 助手检查桌面快捷方式，再请求 Windows 启动 ChatGPT。若桌面端已在运行，请从系统托盘完全退出后重新打开以加载配置。 |
+
+### 再次运行与重新下载
+
+**每次下载都会签发新授权，API 密钥可以复用。** 授权默认自签发起有效 1 小时，具体时长由站点设置。授权过期不会停用 API 密钥。
+
+- **更新本机配置**　助手退出后不会在后台同步。授权有效时，可在同一台电脑上用同一 Windows 账户重新运行原文件。重试不会延长授权。授权过期或更换电脑时，请回到设置引导重新下载。
+- **复用已有密钥**　new-api 优先选择你名下与站点设置同名、同组的最新可用密钥。密钥须已启用、未过期、额度未耗尽，并允许当前 IP 和默认模型。复用不占新名额，也不会重置额度或有效期。
+- **新建密钥**　找不到可用密钥时，new-api 才会检查密钥数量上限并按站点设置创建密钥。新密钥和授权会一起保存，成功后才返回文件。因此即使取消保存或下载中断，新密钥也可能已出现在「API 密钥」页（`/keys`）。
+- **停用密钥**　可在「API 密钥」页禁用或删除密钥。操作前请确认是否有其他客户端在使用同一密钥。
 
 ### 安装与本机配置
 
@@ -33,7 +46,6 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 - **保留已有设置**　助手会更新自己创建且未被手动修改的供应商条目。遇到同名自定义条目时，会另建带数字后缀的条目。
 - **本机凭据**　助手为密钥分配以 `CODEX_HELPER_API_KEY_` 开头的用户环境变量。同一用户运行的其他程序也能读取该变量。
 - **中断恢复**　若保存时意外中断，助手下次写入前会检查上次的写入结果。实例凭据和恢复记录由 Windows DPAPI 保护，保存在 `%LOCALAPPDATA%\CodexHelper`。
-- **更新配置**　助手退出后不在后台同步。授权有效时，可在同一 Windows 用户下再次运行原文件，获取服务端当前的配置。
 
 ### 备用下载站要求验证时
 
@@ -57,7 +69,11 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 
 | 情况 | 操作 |
 | --- | --- |
-| 签名无效、授权过期或已绑定其他实例 | 从可信的服务商网站重新下载专属助手。 |
+| 找不到「一键傻瓜包」 | 确认已登录并打开「概览」的设置引导。若仍未显示，请联系管理员确认已[启用一键下载](#在-new-api-启用一键下载)。「API 密钥」页只用于管理密钥。 |
+| 提示密钥数量已达上限 | 在「API 密钥」页确认哪些密钥已不再使用，删除后再下载。仅禁用密钥不会腾出名额。 |
+| 下载被拒绝或提示检查分组和模型 | 刷新「概览」后重试。若仍失败，请管理员确认你的账号有权使用指定分组，且该分组支持默认模型。 |
+| 提示「请从密钥列表重新下载」、授权过期或已绑定其他实例 | 回到原站点的「概览 → 设置引导」，重新点击「一键傻瓜包」。若安装期间授权到期，新助手会重新检测已安装的桌面端。 |
+| 运行时提示授权被拒绝 | 确认关联密钥仍有效，且允许当前 IP 和默认模型。若站点更改了推理地址，请重新下载。 |
 | 离线包下载失败 | 将[诊断脚本](scripts/offline-diagnostics.ps1)和[微软查询脚本](scripts/store-catalog.ps1)复制到故障电脑的同一目录，在该目录运行 `powershell.exe -NoProfile -File .\offline-diagnostics.ps1`。如果安装时使用了其他管理员账户，请在该账户下也测一次。 |
 | 商店长时间没有新进度 | 等待 30 秒后，点击提示中带下划线的「Microsoft Store」即可查看下载队列。连续 5 分钟没有新进度时，助手会结束本次 WinGet 命令并复查应用。Windows 仍可能在后台安装，请确认队列状态后再重试。 |
 | 网络、安装或保存失败 | 排除问题后点击「重试」，从验权开始。若提示应用已预配，请注销 Windows 并重新登录后再运行。 |
@@ -72,11 +88,26 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 
 安装期间，助手每 15 秒在日志中记录子进程耗时、距上次进度的时间和输出字节数，结束后记录退出码。排查时请提供同一次运行从“启动配置助手”开始的记录。若使用旧版助手，可在出现问题的 Windows 用户下运行 [商店诊断脚本](scripts/store-diagnostics.ps1)，查看进程、服务状态和最近 24 小时内最后一次相关 WinGet 安装的摘要。脚本只读取本机信息，无需管理员权限。
 
+### 在 new-api 启用一键下载
+
+new-api 已实现下载签发和配置接口。超级管理员在「系统设置 → 运维 → ChatGPT 配置助手」（`/system-settings/operations/codex-helper`）完成以下设置。
+
+1. **配置服务地址。** 首次部署时保持「启用 Windows 助手下载」关闭。在「配置服务地址」填入 `https://gateway.example.com` 这样的 HTTPS 源，不带路径或末尾斜杠。保存后 new-api 会生成授权加密密钥。迁移已有部署时，请在保存前通过「密钥导入、缓存与代码签名」导入原值。
+2. **准备 Windows 模板。** 可直接使用公开 Release，或按需[Fork 本仓库自行构建](#fork-仓库并配置构建变量)（不再需要配置 `CODEX_HELPER_PUBLIC_KEY`）。[手动构建](#手动构建)时勾选「按 Cargo.toml 版本创建标签并发布 GitHub Release」，或[推送版本标签](#推送版本标签自动发布)。确保 new-api 能从同一公开 Release 下载 `manifest.json`、`ChatGPTHelper-x64.exe` 和 `ChatGPTHelper-arm64.exe`。仅生成 Actions 构建产物无法启用下载。
+3. **设置推理地址和模型。** API URL 和「API 地址白名单」都留空时，默认使用配置服务地址下的 `/v1`。如使用其他地址，请同时填写 API URL 和白名单，系统会自动补齐 `/v1`。设置供应商、默认模型和推理强度，并确认目标用户能在所选分组调用该模型。
+4. **配置「一键傻瓜包」。** 勾选在设置引导中显示入口。密钥名称默认为 `Codex Helper`，分组默认跟随用户所在分组。密钥消费上限（美元）留空表示不单独限制额度，密钥有效期填 `0` 表示永不过期。这两项只对新建密钥生效。「授权有效期（秒）」控制每份 EXE 领取配置的期限。
+5. **启用并验证。** 在「GitHub 发布仓库」填写模板所在的 `owner/codex-helper`，勾选「启用 Windows 助手下载」并保存。new-api 会自动获取清单摘要，校验两个架构的模板。校验失败会保留原配置。确认页面显示当前生效版本后，用目标用户账号回到[设置引导](#从下载到启动)验证下载。
+
+用户下载时使用上次保存成功的模板版本。发布新版后，若「模板版本」留空，点击「保存并检查更新」即可获取最新正式版。若已指定版本（如 `v1.0.4`），请先更新版本号再保存。
+
+排查下载问题时，可以按顺序检查两个接口。
+
+- `GET /api/status` 返回的 `data.codex_helper.quick_setup` 为 `true` 时，设置引导才会显示下载按钮。
+- `POST /api/user/codex-helper/download` 使用当前登录用户的身份。浏览器提交 `quick_setup: true`、识别出的 `arch` 和站点提供的 `url`。一键下载不允许指定 `token_id` 或请求 `allow_full_access: true`。即使复用了已有密钥，`apply` 返回的 `full_access` 也为 `false`。
+
 ## 2. 通用对接指南
 
-首次接入请先 **Fork 本仓库，在自己的 Fork 中配置公钥，再手动构建或推送版本标签**。助手会把公钥编入 EXE，下载服务须使用对应的私钥签发授权。
-
-接入方可以用任意后端语言实现下载和配置接口，两个接口可以部署在同一服务中。
+使用 new-api 时，只需按[上节](#在-new-api-启用一键下载)配置站点并准备模板。自行接入时，可用任意后端语言实现下列两个接口，也可将它们部署在同一服务中。
 
 | 服务 | 职责 | 接口约定 |
 | --- | --- | --- |
@@ -87,9 +118,10 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 
 ### Fork 仓库并配置构建变量
 
+如需自建模板或自定义桌面端安装顺序，可以 Fork 本仓库并通过 GitHub Actions 构建。构建模板无需配置 Ed25519 公钥。
+
 1. **创建 Fork。** 在 GitHub 仓库页面点击 [Fork](https://docs.github.com/en/pull-requests/how-tos/work-with-forks/fork-a-repo)，选择自己的账号或组织，点击 **Create fork**。打开新仓库的 **Actions** 页面，如有提示，先启用工作流。
-2. **准备密钥对。** 使用标准 Ed25519 库生成密钥对，将 32 字节原始公钥编码为标准 Base64。私钥只保存在签发端，切勿上传到 GitHub。
-3. **设置仓库变量。** 在自己的 Fork 中依次打开 **Settings → Secrets and variables → Actions → Variables → New repository variable**。将 **Name** 设为 `CODEX_HELPER_PUBLIC_KEY`，**Value** 填入上一步的 Base64 公钥，点击 **Add variable**。[发布工作流](.github/workflows/release.yml) 从 `vars.CODEX_HELPER_PUBLIC_KEY` 读取该[仓库变量](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables#creating-configuration-variables-for-a-repository)，并将它传给同名构建环境变量。
+2. **按需配置仓库变量。** 若需更改默认安装顺序，可在 Fork 中依次打开 **Settings → Secrets and variables → Actions → Variables → New repository variable**，设置可选变量 `CODEX_HELPER_INSTALL_PRIORITY`（`offline` 或 `online`）。[发布工作流](.github/workflows/release.yml) 会读取该[仓库变量](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables#creating-configuration-variables-for-a-repository)。
 
 ### 选择桌面端安装顺序
 
@@ -100,7 +132,7 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 | `offline`（默认） | 通过微软接口查包并下载 MSIX，需要管理员授权 | 微软查包或下载失败后再查询 rg-adguard。两条离线线路都不可用时，改用 WinGet 从 Microsoft Store 安装。 |
 | `online` | 使用 WinGet 从 Microsoft Store 安装 | 未找到 WinGet，或 WinGet 已退出并报告指定的网络或商店源错误时，改用离线包，仍先查微软接口，再查 rg-adguard。 |
 
-手动构建以本次下拉框选择为准。推送版本标签和 Pull Request 构建读取可选的仓库变量 `CODEX_HELPER_INSTALL_PRIORITY`。设置路径与公钥变量相同，值为 `offline` 或 `online`，未设置时默认为 `offline`。本地构建也可以设置同名环境变量，例如在 PowerShell 中运行 `$env:CODEX_HELPER_INSTALL_PRIORITY = 'online'` 后再构建。
+手动构建以本次下拉框选择为准。推送版本标签和 Pull Request 构建读取可选的仓库变量 `CODEX_HELPER_INSTALL_PRIORITY`，值为 `offline` 或 `online`，未设置时默认为 `offline`。本地构建也可以设置同名环境变量，例如在 PowerShell 中运行 `$env:CODEX_HELPER_INSTALL_PRIORITY = 'online'` 后再构建。
 
 安装顺序会写入本次构建的 x64 和 arm64 模板，可在工作流运行摘要中核对。修改设置只影响之后构建的模板，已下载的助手保持原有顺序。
 
@@ -109,56 +141,53 @@ ChatGPT 配置助手为 Windows（x64、arm64）上的 ChatGPT 桌面端配置�
 **保存变量不会自动触发构建。** 在自己的 Fork 中打开 **Actions → Windows templates → Run workflow**，选择要构建的分支。
 
 - **只构建（默认）**　直接点击 **Run workflow**，无需创建标签。验证通过后，在本次运行的 **Artifacts** 中下载 `windows-templates`，解压后可得到 `ChatGPTHelper-x64.exe`、`ChatGPTHelper-arm64.exe` 和 `manifest.json`。
-- **同时发布**　如果下载服务从 GitHub Releases 拉取模板，勾选 **按 Cargo.toml 版本创建标签并发布 GitHub Release**，再点击 **Run workflow**。工作流会在本次构建的提交上创建版本标签（例如 `v1.0.8`），并将上述三个文件发布到 **Releases**。请使用尚未发布的版本号，工作流不会移动已有标签或覆盖已有 Release。
+- **同时发布**　如果下载服务从 GitHub Releases 拉取模板，勾选 **按 Cargo.toml 版本创建标签并发布 GitHub Release**，再点击 **Run workflow**。工作流会在本次构建的提交上创建版本标签（例如 `v1.0.9`），并将上述三个文件发布到 **Releases**。请使用尚未发布的版本号，工作流不会移动已有标签或覆盖已有 Release。
 
 ### 推送版本标签自动发布
 
-也可以直接推送标签。克隆自己的 Fork，确认 `origin` 指向该仓库。在要发布的提交上创建并推送新标签，标签必须是 `v` 加上 `Cargo.toml` 中的版本号。例如，版本为 `1.0.8` 且该标签尚未使用时，运行以下命令。
+也可以直接推送标签。克隆自己的 Fork，确认 `origin` 指向该仓库。在要发布的提交上创建并推送新标签，标签必须是 `v` 加上 `Cargo.toml` 中的版本号。例如，版本为 `1.0.9` 且该标签尚未使用时，运行以下命令。
 
 ```sh
-git tag v1.0.8
-git push origin refs/tags/v1.0.8
+git tag v1.0.9
+git push origin refs/tags/v1.0.9
 ```
 
-在 Fork 的 **Actions → Windows templates** 查看构建进度。成功后，从该仓库的 **Releases** 下载同一版本的两个 EXE 和 [清单脚本](scripts/manifest.py) 生成的 `manifest.json`。Pull Request 构建使用测试公钥，不发布正式模板。
+在 Fork 的 **Actions → Windows templates** 查看构建进度。成功后，从该仓库的 **Releases** 下载同一版本的两个 EXE 和 [清单脚本](scripts/manifest.py) 生成的 `manifest.json`。Pull Request 构建仅用于验证，不发布正式模板。
 
-同一签名方的多个站点可以共用模板。更换密钥对时，请更新仓库变量，递增版本号并同步更新 `Cargo.lock`，提交后用上述任一方式发布新版本，再更新签发端的清单摘要。
+多个站点可以共用同一批模板。发布新版本时，请递增版本号并同步更新 `Cargo.lock`，提交后用上述任一方式发布新版本，再更新签发端的清单摘要。new-api 会在启用下载并保存设置时自动完成清单和模板校验，无需手动填写摘要。
 
 ### 校验模板
 
-1. **校验清单。** 从生成这批文件的工作流运行摘要中取得并固定 `CODEX_HELPER_MANIFEST_SHA256`，用它校验清单原始字节。确认 `version` 与目标版本一致，`ed25519_public_key` 与签发端公钥一致，且 `resource_version = 3`、`resource_id = 501`、`capacity = 4096`。
+1. **校验清单。** 从生成这批文件的工作流运行摘要中取得并固定 `CODEX_HELPER_MANIFEST_SHA256`，用它校验清单原始字节。确认 `version` 与目标版本一致，且 `resource_version = 3`、`resource_id = 501`、`capacity = 4096`。
 2. **校验模板。** 按 `assets[arch]` 核对文件名、大小、SHA-256 和 PE 架构。确认 `offset` 指向 PE 资源 `RT_RCDATA`（类型 10，ID 501）的起始字节，且整个资源位于文件内。偏移量从文件开头计算，随版本和架构变化。
 
 将两个架构的模板和 `manifest.json` 放在 `dist/` 下，在仓库根目录用 PowerShell 运行 [`./scripts/test-resource.ps1`](scripts/test-resource.ps1)，验证资源格式、模板完整性和签名策略。
 
-如需本地测试，在 Windows 上安装 Rust MSVC 工具链、Visual Studio C++ 桌面开发工具和 Windows SDK 后，运行 `cargo test --locked`。单元测试无需生产密钥。
+如需本地测试，在 Windows 上安装 Rust MSVC 工具链、Visual Studio C++ 桌面开发工具和 Windows SDK 后，运行 `cargo test --locked`。
 
 ### 签发短期授权并写入 EXE
 
-下载时，服务端校验用户、所选密钥、模型权限和目标推理地址，记录用户明确同意的权限范围。为每次下载生成独立的短期授权码 `grant`，将它与上述信息、配置源、助手版本、架构和到期时间关联。助手验签并校验授权码格式后，将授权码原样发回配置服务。
+下载时，服务端校验用户、所选密钥、模型权限和目标推理地址，记录用户明确同意的权限范围。为每次下载生成独立的短期授权码 `grant`，将它与上述信息、配置源、助手版本、架构和到期时间关联。助手校验资源与授权码格式（若策略要求还会校验 Windows 代码签名）后，将授权码原样发回配置服务。
 
 **统一使用第 3 版资源格式。** 空白资源以 `CODEX-HELPER-3\n` 开头，其余字节为零。校验空白模板和签发授权时必须使用相同的标记。仅在模板副本中写入以下 ASCII 字节序列。每个 `\n` 表示单个 LF（`0x0A`）。
 
 ```text
-CODEX-HELPER-3\n<version>\n<arch>\n<mode>\n<origin>\n<grant>\n<signature>
+CODEX-HELPER-3\n<version>\n<arch>\n<mode>\n<origin>\n<grant>
 ```
 
 | 字段 | 编码与约束 |
 | --- | --- |
-| `version`、`arch` | 与模板一致，例如 `1.0.8` 和 `x64`。版本不带 `v`，架构为 `x64` 或 `arm64`。 |
-| `mode` | 签名策略。`ed25519` 验证资源签名，`ed25519+authenticode` 额外要求 Windows 验证整个 EXE 的签名。 |
+| `version`、`arch` | 与模板一致，例如 `1.0.9` 和 `x64`。版本不带 `v`，架构为 `x64` 或 `arm64`。 |
+| `mode` | 代码签名策略。`none` 不要求额外的 EXE 签名，`authenticode` 要求 Windows 验证整个 EXE 的 Authenticode 签名。为兼容既有签发端，助手仍接受 `ed25519`（等同于 `none`）、`ed25519+authenticode`（等同于 `authenticode`）以及末尾可选的第 7 行旧版签名字段，但不再执行 Ed25519 验签。 |
 | `origin` | 规范化的 HTTPS 源。域名小写，省略默认端口 `:443`，可带非默认端口。不含用户信息、路径、末尾斜杠、查询参数或片段。 |
 | `grant` | `v1.<key_id>.<sealed>`。`key_id` 匹配 `[A-Za-z][A-Za-z0-9_-]{0,63}`，`sealed` 为 80 个无填充的 Base64URL 字符。请勿在授权码中放入 API 密钥。 |
-| `signature` | 对从 `CODEX-HELPER-3` 首字节到 `grant` 末字节的内容做 Ed25519 签名。包含字段间的 LF，排除签名前的 LF。将 64 字节签名编码为 86 个无填充的 Base64URL 字符。 |
 
 接入方可自行实现授权码的生成和验证。例如，用密码学安全随机数生成器产生 60 字节，编码为无填充的 Base64URL 即可得到 80 字符的 `sealed`。服务端可按完整 `grant` 的摘要查找授权记录，无需保存授权码原文。
 
-以下 Go 示例展示签名和写入方式。`block` 是副本中从 `offset` 开始的 4096 字节切片。签名后不加换行，剩余空间全部填零，至少保留一个零字节。
+以下 Go 示例展示写入方式。`block` 是副本中从 `offset` 开始的 4096 字节切片。末尾不加换行，剩余空间全部填零，至少保留一个零字节。
 
 ```go
-message := strings.Join([]string{"CODEX-HELPER-3", version, arch, mode, origin, grant}, "\n")
-sig := ed25519.Sign(privateKey, []byte(message))
-body := message + "\n" + base64.RawURLEncoding.EncodeToString(sig)
+body := strings.Join([]string{"CODEX-HELPER-3", version, arch, mode, origin, grant}, "\n")
 if len(body) >= len(block) {
     return errors.New("resource too large")
 }
@@ -166,7 +195,7 @@ clear(block)
 copy(block, body)
 ```
 
-如果 `mode` 为 `ed25519+authenticode`，写入资源后还要对 EXE 做 Authenticode 签名、加盖时间戳并验签。可参考[签名脚本](scripts/sign.ps1)、[配置示例](scripts/signer.example.psd1)和[资源校验脚本](scripts/resource.ps1)。仅使用 `ed25519` 时，签名只覆盖资源内容，Windows 可能提示未知发布者。
+如果 `mode` 为 `authenticode`（或兼容值 `ed25519+authenticode`），写入资源后还要对 EXE 做 Authenticode 签名、加盖时间戳并验签。可参考[签名脚本](scripts/sign.ps1)、[配置示例](scripts/signer.example.psd1)和[资源校验脚本](scripts/resource.ps1)。使用 `none` 时不附加 Windows 代码签名，Windows 可能提示未知发布者。
 
 完成所需签名并登记授权后，再返回文件。任一步失败都应停止交付。下载响应示例如下。
 
@@ -196,7 +225,7 @@ X-Helper-Instance: <instance>
 #### `check` 验证授权并绑定实例
 
 ```json
-{"phase": "check", "client_version": "1.0.8", "arch": "x64"}
+{"phase": "check", "client_version": "1.0.9", "arch": "x64"}
 ```
 
 服务端核对授权的有效期、撤销状态、配置源、版本和架构，并检查关联密钥是否可用。首次成功时原子地绑定 `X-Helper-Instance` 的摘要，后续只接受同一实例，重试不延长有效期。
@@ -216,7 +245,7 @@ X-Helper-Instance: <instance>
 #### `apply` 领取当前配置
 
 ```json
-{"phase": "apply", "client_version": "1.0.8", "arch": "x64"}
+{"phase": "apply", "client_version": "1.0.9", "arch": "x64"}
 ```
 
 桌面端就绪后，服务端须重新校验授权、实例绑定、密钥状态和模型权限，确认推理地址仍与签发时一致，再返回当前生效的配置。除 `supports_websockets` 外，以下 `data` 字段均为必填。布尔值为 `false` 时也要返回。
